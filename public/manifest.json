@@ -1,0 +1,18 @@
+{
+  "name": "Mall Digital UMKM — Modul Laundry",
+  "short_name": "Laundry UMKM",
+  "description": "Aplikasi operasional laundry multi-tenant: layanan, status cucian, pencatatan pembayaran manual, dan siap offline.",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f766e",
+  "lang": "id-ID",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
