@@ -1,15 +1,30 @@
 import crypto from "crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   customers,
   orderItems,
   orders,
+  orderSequences,
   orderStatusHistory,
+  payments,
   services,
+  tenants,
   usageCounters,
+  users,
+  type DiscountType,
+  type OrderPaymentMode,
+  type OrderStatus,
+  type PaymentMethod,
+  type PaymentType,
 } from "@/db/schema";
 import type { TenantSession } from "./auth";
+import {
+  calculateEstimatedCompletion,
+  getLocalDateKey,
+  isOrderLate,
+} from "./operating-hours";
+import { validateStatusTransition } from "./order-status";
 import { generateOpaqueToken } from "./password";
 import { getCurrentPeriodUtc } from "./plans";
 
@@ -34,19 +49,110 @@ export interface CreateOrderInput {
   customerId: string;
   items: CreateOrderItemInput[];
   discount?: number;
+  discountType?: DiscountType;
+  discountValue?: number;
   extraFee?: number;
   extraFeeNote?: string | null;
+  estimatedCompletionAt?: string | Date | null;
+  paymentMode?: OrderPaymentMode;
+  initialPaymentAmount?: number;
+  initialPaymentMethod?: PaymentMethod;
   clientUuid?: string;
+  source?: "online" | "offline";
+  receivedAt?: Date;
+}
+
+export interface RecordPaymentInput {
+  orderId: string;
+  amount: number;
+  method: PaymentMethod;
+  paymentType: PaymentType;
+  clientUuid?: string;
+}
+
+export interface TransitionStatusInput {
+  toStatus: OrderStatus;
+  reason?: string | null;
+  confirmUnpaidPickup?: boolean;
   source?: "online" | "offline";
 }
 
+export function computeOrderPricing(params: {
+  subtotal: number;
+  discount?: number;
+  discountType?: DiscountType;
+  discountValue?: number;
+  extraFee?: number;
+  extraFeeNote?: string | null;
+}) {
+  const subtotal = Math.max(0, Math.round(params.subtotal));
+  const discountType: DiscountType = params.discountType ?? "nominal";
+  const rawDiscountValue =
+    params.discountValue !== undefined ? params.discountValue : (params.discount ?? 0);
+
+  if (rawDiscountValue < 0) {
+    throw new OrderDomainError("Diskon tidak boleh bernilai negatif.", 400, "INVALID_DISCOUNT");
+  }
+
+  let computedDiscount = 0;
+  let storedDiscountValue = Math.round(rawDiscountValue);
+
+  if (discountType === "persen") {
+    if (rawDiscountValue > 100) {
+      throw new OrderDomainError(
+        "Diskon persen tidak boleh melebihi 100%.",
+        400,
+        "INVALID_DISCOUNT_PERCENT"
+      );
+    }
+    computedDiscount = Math.round((subtotal * rawDiscountValue) / 100);
+  } else {
+    if (rawDiscountValue > subtotal) {
+      throw new OrderDomainError(
+        "Diskon nominal tidak boleh melebihi subtotal order.",
+        400,
+        "DISCOUNT_EXCEEDS_SUBTOTAL"
+      );
+    }
+    computedDiscount = Math.round(rawDiscountValue);
+    storedDiscountValue = computedDiscount;
+  }
+
+  const extraFee = Math.max(0, Math.round(params.extraFee ?? 0));
+  const extraFeeNote = params.extraFeeNote?.trim() || null;
+  if (extraFee > 0 && !extraFeeNote) {
+    throw new OrderDomainError(
+      "Biaya tambahan wajib disertai keterangan/catatan.",
+      400,
+      "EXTRA_FEE_NOTE_REQUIRED"
+    );
+  }
+
+  const total = Math.max(0, subtotal - computedDiscount + extraFee);
+
+  return {
+    subtotal,
+    discount: computedDiscount,
+    discountType,
+    discountValue: storedDiscountValue,
+    extraFee,
+    extraFeeNote,
+    total,
+  };
+}
+
 /**
- * Pembuatan order terikat tenant dengan:
+ * Pembuatan order terikat tenant (Sprint 1 + Sprint 2 penuh):
  * - Cek minimal 1 layanan aktif (US-1)
  * - Validasi customerId & serviceId berada di tenant yang sama (anti relasi lintas tenant)
- * - Penegakan berat minimum layanan kiloan (A5)
+ * - Penegakan berat minimum layanan kiloan per item (A5 & US-4)
  * - Penyimpanan snapshot nama & harga layanan ke order_items (US-5)
- * - Idempotency berbasis (tenant_id, client_uuid) untuk ketahanan offline (A1, A3)
+ * - Diskon (nominal atau persen) & biaya tambahan dengan catatan (US-4)
+ * - Estimasi selesai otomatis dari durasi layanan terpanjang disesuaikan jam operasional outlet,
+ *   serta bisa diubah manual oleh kasir (US-4)
+ * - Nomor order berurutan unik per tenant (ORD-YYYYMMDD-0001) tanpa tabrakan lintas tenant
+ * - Pencatatan pembayaran awal DP/lunas secara atomik dengan konsistensi sisa tagihan (US-7)
+ * - Idempotency berbasis (tenant_id, client_uuid)
  */
 export async function createTenantOrder(
   session: TenantSession,
@@ -66,9 +172,17 @@ export async function createTenantOrder(
       orderItems,
       eq(orderItems.orderId, existingByUuid[0].id)
     );
+    const existingPayments = await session.scope.findMany(
+      payments,
+      eq(payments.orderId, existingByUuid[0].id)
+    );
     return {
-      order: existingByUuid[0],
+      order: {
+        ...existingByUuid[0],
+        isLate: isOrderLate(existingByUuid[0]),
+      },
       items: existingItems,
+      payments: existingPayments,
       idempotentReplay: true,
     };
   }
@@ -149,19 +263,122 @@ export async function createTenantOrder(
     });
   }
 
-  const subtotal = preparedItems.reduce((sum, i) => sum + i.subtotal, 0);
-  const discount = Math.max(0, Math.round(input.discount ?? 0));
-  const extraFee = Math.max(0, Math.round(input.extraFee ?? 0));
-  const total = Math.max(0, subtotal - discount + extraFee);
+  const rawSubtotal = preparedItems.reduce((sum, i) => sum + i.subtotal, 0);
+  const pricing = computeOrderPricing({
+    subtotal: rawSubtotal,
+    discount: input.discount,
+    discountType: input.discountType,
+    discountValue: input.discountValue,
+    extraFee: input.extraFee,
+    extraFeeNote: input.extraFeeNote,
+  });
+
+  // 5. Validasi pola pembayaran awal (bayar_saat_ambil / dp / lunas)
+  const paymentMode: OrderPaymentMode = input.paymentMode ?? "bayar_saat_ambil";
+  let upfrontAmount = 0;
+  let upfrontType: PaymentType | null = null;
+  let upfrontMethod: PaymentMethod | null = null;
+
+  if (paymentMode === "lunas") {
+    if (pricing.total > 0) {
+      if (!input.initialPaymentMethod) {
+        throw new OrderDomainError(
+          "Metode pembayaran wajib dipilih untuk order lunas di awal.",
+          400,
+          "PAYMENT_METHOD_REQUIRED"
+        );
+      }
+      upfrontAmount = pricing.total;
+      upfrontType = "penuh";
+      upfrontMethod = input.initialPaymentMethod;
+    }
+  } else if (paymentMode === "dp") {
+    const dpAmt = Math.round(input.initialPaymentAmount ?? 0);
+    if (dpAmt <= 0) {
+      throw new OrderDomainError(
+        "Nominal DP harus lebih dari Rp0.",
+        400,
+        "INVALID_DP_AMOUNT"
+      );
+    }
+    if (dpAmt >= pricing.total) {
+      throw new OrderDomainError(
+        "Nominal DP harus lebih kecil dari total tagihan. Pilih 'Lunas' bila membayar penuh.",
+        400,
+        "DP_EXCEEDS_OR_EQUALS_TOTAL"
+      );
+    }
+    if (!input.initialPaymentMethod) {
+      throw new OrderDomainError(
+        "Metode pembayaran wajib dipilih untuk pencatatan DP.",
+        400,
+        "PAYMENT_METHOD_REQUIRED"
+      );
+    }
+    upfrontAmount = dpAmt;
+    upfrontType = "dp";
+    upfrontMethod = input.initialPaymentMethod;
+  }
+
+  const remainingBalance = Math.max(0, pricing.total - upfrontAmount);
+
+  // 6. Hitung estimasi selesai otomatis dari durasi layanan terlama + jam operasional outlet
+  const [tenantRow] = await db
+    .select({ operatingHours: tenants.operatingHours })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1);
+
   const maxDurationHours = Math.max(...preparedItems.map((i) => i.durationHours));
-  const now = new Date();
-  const estimatedCompletionAt = new Date(now.getTime() + maxDurationHours * 60 * 60 * 1000);
+  const now = input.receivedAt ?? new Date();
+  let estimatedCompletionAt: Date;
+
+  if (input.estimatedCompletionAt) {
+    const parsedManual =
+      input.estimatedCompletionAt instanceof Date
+        ? input.estimatedCompletionAt
+        : new Date(input.estimatedCompletionAt);
+    if (Number.isNaN(parsedManual.getTime())) {
+      throw new OrderDomainError(
+        "Format estimasi selesai manual tidak valid.",
+        400,
+        "INVALID_ESTIMATED_COMPLETION"
+      );
+    }
+    estimatedCompletionAt = parsedManual;
+  } else {
+    estimatedCompletionAt = calculateEstimatedCompletion(
+      now,
+      maxDurationHours,
+      tenantRow?.operatingHours
+    );
+  }
+
   const period = getCurrentPeriodUtc(now);
-  const shortRandom = crypto.randomBytes(3).toString("hex").toUpperCase();
-  const orderNumber = `ORD-${period.replace("-", "")}-${shortRandom}`;
+  const sequenceDate = getLocalDateKey(now, tenantRow?.operatingHours);
   const publicTrackingToken = generateOpaqueToken(24);
 
   return await db.transaction(async (tx) => {
+    // Nomor order berurutan unik per tenant (ORD-YYYYMMDD-0001)
+    const [seqRow] = await tx
+      .insert(orderSequences)
+      .values({
+        tenantId,
+        sequenceDate,
+        lastNumber: 1,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [orderSequences.tenantId, orderSequences.sequenceDate],
+        set: {
+          lastNumber: sql`${orderSequences.lastNumber} + 1`,
+          updatedAt: now,
+        },
+      })
+      .returning();
+
+    const orderNumber = `ORD-${sequenceDate}-${String(seqRow.lastNumber).padStart(4, "0")}`;
+
     const [createdOrder] = await tx
       .insert(orders)
       .values({
@@ -170,15 +387,20 @@ export async function createTenantOrder(
         customerId: customer.id,
         currentStatus: "diterima",
         estimatedCompletionAt,
-        subtotal,
-        discount,
-        extraFee,
-        extraFeeNote: input.extraFeeNote ?? null,
-        total,
-        remainingBalance: total,
+        subtotal: pricing.subtotal,
+        discount: pricing.discount,
+        discountType: pricing.discountType,
+        discountValue: pricing.discountValue,
+        extraFee: pricing.extraFee,
+        extraFeeNote: pricing.extraFeeNote,
+        total: pricing.total,
+        remainingBalance,
+        paymentMode,
         publicTrackingToken,
         clientUuid,
         createdBy: session.userId,
+        createdAt: now,
+        updatedAt: now,
       })
       .returning();
 
@@ -205,8 +427,26 @@ export async function createTenantOrder(
       fromStatus: null,
       toStatus: "diterima",
       changedBy: session.userId,
+      changedAt: now,
       source: input.source ?? "online",
     });
+
+    const createdPayments = [];
+    if (upfrontAmount > 0 && upfrontType && upfrontMethod) {
+      const [payRow] = await tx
+        .insert(payments)
+        .values({
+          tenantId,
+          orderId: createdOrder.id,
+          amount: upfrontAmount,
+          method: upfrontMethod,
+          paymentType: upfrontType,
+          recordedBy: session.userId,
+          paidAt: now,
+        })
+        .returning();
+      createdPayments.push(payRow);
+    }
 
     // Update usage_counters (orders_created per tenant per bulan)
     const existingCounter = await tx
@@ -232,8 +472,232 @@ export async function createTenantOrder(
     }
 
     return {
-      order: createdOrder,
+      order: {
+        ...createdOrder,
+        isLate: isOrderLate(createdOrder, now),
+      },
       items: createdItems,
+      payments: createdPayments,
+      idempotentReplay: false,
+    };
+  });
+}
+
+/**
+ * Mengubah status order dengan aturan US-6 & US-7:
+ * - Alur 6 tahap (diterima -> dicuci -> dikeringkan -> disetrika -> siap_diambil -> sudah_diambil)
+ * - Boleh melewati disetrika dari dikeringkan untuk layanan tanpa setrika
+ * - Mundur status wajib alasan & hanya oleh owner
+ * - Transisi ke sudah_diambil saat masih ada sisa tagihan ditolak kecuali ada konfirmasi eksplisit tercatat oleh kasir/owner
+ * - Setiap perubahan tercatat di order_status_history
+ */
+export async function transitionOrderStatus(
+  session: TenantSession,
+  orderId: string,
+  input: TransitionStatusInput
+) {
+  const db = getDb();
+  const tenantId = session.tenantId;
+
+  const existing = await session.scope.findById(orders, orderId);
+  if (!existing) {
+    throw new OrderDomainError("Order tidak ditemukan di outlet ini.", 404, "ORDER_NOT_FOUND");
+  }
+
+  const validation = validateStatusTransition({
+    fromStatus: existing.currentStatus,
+    toStatus: input.toStatus,
+    role: session.role,
+    remainingBalance: existing.remainingBalance,
+    reason: input.reason,
+    confirmUnpaidPickup: input.confirmUnpaidPickup,
+  });
+
+  if (!validation.ok) {
+    throw new OrderDomainError(
+      validation.error ?? "Transisi status tidak valid.",
+      validation.status ?? 400,
+      validation.code ?? "INVALID_STATUS_TRANSITION"
+    );
+  }
+
+  const now = new Date();
+  const trimmedReason = input.reason?.trim() || null;
+
+  return await db.transaction(async (tx) => {
+    const updatePayload: Record<string, unknown> = {
+      currentStatus: input.toStatus,
+      updatedAt: now,
+    };
+
+    if (validation.requiresUnpaidConfirmationRecord) {
+      updatePayload.unpaidPickupConfirmed = true;
+      updatePayload.unpaidPickupConfirmedBy = session.userId;
+      updatePayload.unpaidPickupConfirmedAt = now;
+      updatePayload.unpaidPickupReason = trimmedReason;
+    }
+
+    const [updatedOrder] = await tx
+      .update(orders)
+      .set(updatePayload)
+      .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))
+      .returning();
+
+    const [historyEntry] = await tx
+      .insert(orderStatusHistory)
+      .values({
+        tenantId,
+        orderId,
+        fromStatus: existing.currentStatus,
+        toStatus: input.toStatus,
+        changedBy: session.userId,
+        changedAt: now,
+        source: input.source ?? "online",
+        reason: trimmedReason,
+      })
+      .returning();
+
+    const history = await tx
+      .select({
+        id: orderStatusHistory.id,
+        fromStatus: orderStatusHistory.fromStatus,
+        toStatus: orderStatusHistory.toStatus,
+        changedBy: orderStatusHistory.changedBy,
+        changedByName: users.name,
+        changedAt: orderStatusHistory.changedAt,
+        source: orderStatusHistory.source,
+        reason: orderStatusHistory.reason,
+      })
+      .from(orderStatusHistory)
+      .innerJoin(
+        users,
+        and(
+          eq(orderStatusHistory.changedBy, users.id),
+          eq(orderStatusHistory.tenantId, users.tenantId)
+        )
+      )
+      .where(
+        and(eq(orderStatusHistory.tenantId, tenantId), eq(orderStatusHistory.orderId, orderId))
+      )
+      .orderBy(desc(orderStatusHistory.changedAt));
+
+    return {
+      order: {
+        ...updatedOrder,
+        isLate: isOrderLate(updatedOrder, now),
+      },
+      historyEntry,
+      history,
+    };
+  });
+}
+
+/**
+ * Mencatat pembayaran manual (tunai / transfer / qris_statis) secara atomik
+ * dan menghitung ulang sisa tagihan dari penjumlahan seluruh pembayaran order:
+ *   remaining_balance = total - SUM(payments.amount)
+ */
+export async function recordOrderPayment(
+  session: TenantSession,
+  input: RecordPaymentInput
+) {
+  const db = getDb();
+  const tenantId = session.tenantId;
+
+  const order = await session.scope.findById(orders, input.orderId);
+  if (!order) {
+    throw new OrderDomainError("Order tidak ditemukan di outlet ini.", 404, "ORDER_NOT_FOUND");
+  }
+
+  if (order.currentStatus === "dibatalkan") {
+    throw new OrderDomainError(
+      "Tidak dapat mencatat pembayaran untuk order yang sudah dibatalkan.",
+      400,
+      "ORDER_CANCELLED"
+    );
+  }
+
+  if (input.clientUuid) {
+    const existingByUuid = await session.scope.findMany(
+      payments,
+      eq(payments.clientUuid, input.clientUuid)
+    );
+    if (existingByUuid[0]) {
+      const allOrderPayments = await session.scope.findMany(
+        payments,
+        eq(payments.orderId, order.id)
+      );
+      const paidTotal = allOrderPayments.reduce((sum, p) => sum + p.amount, 0);
+      return {
+        payment: existingByUuid[0],
+        paidTotal,
+        remainingBalance: order.remainingBalance,
+        paymentStatus:
+          order.remainingBalance === 0 ? "lunas" : paidTotal > 0 ? "dp" : "belum_bayar",
+        idempotentReplay: true,
+      };
+    }
+  }
+
+  const amount = Math.round(input.amount);
+  if (amount <= 0) {
+    throw new OrderDomainError(
+      "Nominal pembayaran harus lebih dari Rp0.",
+      400,
+      "INVALID_PAYMENT_AMOUNT"
+    );
+  }
+
+  if (order.remainingBalance === 0) {
+    throw new OrderDomainError("Order ini sudah lunas.", 400, "ORDER_ALREADY_PAID");
+  }
+
+  if (amount > order.remainingBalance) {
+    throw new OrderDomainError(
+      `Nominal pembayaran (Rp${amount.toLocaleString("id-ID")}) melebihi sisa tagihan (Rp${order.remainingBalance.toLocaleString("id-ID")}).`,
+      400,
+      "PAYMENT_EXCEEDS_REMAINING"
+    );
+  }
+
+  const now = new Date();
+
+  return await db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(payments)
+      .values({
+        tenantId,
+        orderId: order.id,
+        amount,
+        method: input.method,
+        paymentType: input.paymentType,
+        recordedBy: session.userId,
+        paidAt: now,
+        clientUuid: input.clientUuid ?? null,
+      })
+      .returning();
+
+    const allPayments = await tx
+      .select({ amount: payments.amount })
+      .from(payments)
+      .where(and(eq(payments.tenantId, tenantId), eq(payments.orderId, order.id)));
+
+    const paidTotal = allPayments.reduce((sum, p) => sum + p.amount, 0);
+    const nextRemaining = Math.max(0, order.total - paidTotal);
+
+    await tx
+      .update(orders)
+      .set({
+        remainingBalance: nextRemaining,
+        updatedAt: now,
+      })
+      .where(and(eq(orders.tenantId, tenantId), eq(orders.id, order.id)));
+
+    return {
+      payment: created,
+      paidTotal,
+      remainingBalance: nextRemaining,
+      paymentStatus: nextRemaining === 0 ? "lunas" : paidTotal > 0 ? "dp" : "belum_bayar",
       idempotentReplay: false,
     };
   });
@@ -245,8 +709,11 @@ export function stripOrderFinancialFields<T extends Record<string, unknown>>(ord
     tenantId: order.tenantId,
     orderNumber: order.orderNumber,
     customerId: order.customerId,
+    customerName: order.customerName,
     currentStatus: order.currentStatus,
     estimatedCompletionAt: order.estimatedCompletionAt,
+    isLate: order.isLate,
     createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
   };
 }

@@ -17,6 +17,7 @@ export async function resetDatabase(): Promise<void> {
       order_status_history,
       order_items,
       orders,
+      order_sequences,
       services,
       customers,
       auth_sessions,

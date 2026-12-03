@@ -16,6 +16,7 @@
     "test": "vitest run",
     "test:isolation": "vitest run tests/isolation.test.ts",
     "test:acceptance": "vitest run tests/sprint1-acceptance.test.ts",
+    "test:sprint2": "vitest run tests/sprint2-order.test.ts",
     "test:watch": "vitest"
   },
   "dependencies": {

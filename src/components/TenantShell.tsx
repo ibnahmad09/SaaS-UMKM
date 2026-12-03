@@ -2,7 +2,16 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { LogOut, Home, ListChecks, Tag, Users } from "lucide-react";
+import {
+  ClipboardList,
+  Contact,
+  Home,
+  ListChecks,
+  LogOut,
+  PlusCircle,
+  Tag,
+  Users,
+} from "lucide-react";
 import type { TenantRoleName } from "@/db/schema";
 
 interface TenantShellProps {
@@ -28,19 +37,34 @@ export function TenantShell({ businessName, userName, role, children }: TenantSh
     router.refresh();
   }
 
-  // US-2: Menu laporan, pembayaran, dan pengaturan harga TIDAK tampil untuk staf_produksi
+  // US-2: Menu laporan, pembayaran, pelanggan, dan pengaturan harga TIDAK tampil untuk staf_produksi
   const navItems: Array<{ href: string; label: string; icon: React.ReactNode }> = [
     { href: "/dashboard", label: "Beranda", icon: <Home className="w-4 h-4" /> },
   ];
 
   if (role === "owner") {
     navItems.push(
-      { href: "/onboarding", label: "Onboarding", icon: <ListChecks className="w-4 h-4" /> },
+      { href: "/order", label: "Order & Status", icon: <ClipboardList className="w-4 h-4" /> },
+      { href: "/order/baru", label: "Order Baru", icon: <PlusCircle className="w-4 h-4" /> },
+      { href: "/pelanggan", label: "Pelanggan", icon: <Contact className="w-4 h-4" /> },
       { href: "/layanan", label: "Layanan & Harga", icon: <Tag className="w-4 h-4" /> },
-      { href: "/staf", label: "Akun Staf", icon: <Users className="w-4 h-4" /> }
+      { href: "/staf", label: "Akun Staf", icon: <Users className="w-4 h-4" /> },
+      { href: "/onboarding", label: "Onboarding", icon: <ListChecks className="w-4 h-4" /> }
     );
   } else if (role === "kasir") {
-    navItems.push({ href: "/layanan", label: "Daftar Layanan", icon: <Tag className="w-4 h-4" /> });
+    navItems.push(
+      { href: "/order", label: "Order & Status", icon: <ClipboardList className="w-4 h-4" /> },
+      { href: "/order/baru", label: "Order Baru", icon: <PlusCircle className="w-4 h-4" /> },
+      { href: "/pelanggan", label: "Pelanggan", icon: <Contact className="w-4 h-4" /> },
+      { href: "/layanan", label: "Daftar Layanan", icon: <Tag className="w-4 h-4" /> }
+    );
+  } else {
+    // Staf Produksi: hanya Beranda & Papan Produksi
+    navItems.push({
+      href: "/order",
+      label: "Papan Produksi",
+      icon: <ClipboardList className="w-4 h-4" />,
+    });
   }
 
   return (
@@ -68,7 +92,9 @@ export function TenantShell({ businessName, userName, role, children }: TenantSh
           className="max-w-5xl mx-auto px-4 pb-2 flex items-center gap-1 overflow-x-auto"
         >
           {navItems.map((item) => {
-            const active = pathname === item.href;
+            const active =
+              pathname === item.href ||
+              (item.href === "/order" && pathname.startsWith("/order/") && pathname !== "/order/baru");
             return (
               <Link
                 key={item.href}

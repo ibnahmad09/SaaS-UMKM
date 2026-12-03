@@ -1,10 +1,8 @@
-name: CI — Sprint 1 Fondasi
+name: CI — Verifikasi Multi-Tenant & PostgreSQL
 
 on:
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
 
 jobs:
   verify:

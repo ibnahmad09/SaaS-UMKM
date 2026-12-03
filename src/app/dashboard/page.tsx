@@ -1,9 +1,18 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
-import { AlertCircle, CheckCircle2, PlusCircle, Tag, Users } from "lucide-react";
-import { services } from "@/db/schema";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ClipboardList,
+  Contact,
+  PlusCircle,
+  Tag,
+  Users,
+} from "lucide-react";
+import { orders, services } from "@/db/schema";
 import { getServerTenantSession } from "@/lib/auth";
+import { isOrderLate } from "@/lib/operating-hours";
 import { getEffectivePlan, getRemainingTrialDays, PLAN_LIMITS } from "@/lib/plans";
 import { TenantShell } from "@/components/TenantShell";
 
@@ -15,12 +24,23 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
-  const activeServices = await session.scope.findMany(services, eq(services.isActive, true));
+  const [activeServices, allOrders] = await Promise.all([
+    session.scope.findMany(services, eq(services.isActive, true)),
+    session.scope.findMany(orders),
+  ]);
+
   const activeServiceCount = activeServices.length;
   const canCreateOrder = activeServiceCount > 0;
   const effectivePlan = getEffectivePlan(session.tenant);
   const planSpec = PLAN_LIMITS[effectivePlan];
   const remainingTrialDays = getRemainingTrialDays(session.tenant);
+
+  const now = new Date();
+  const activeOrdersCount = allOrders.filter(
+    (o) => o.currentStatus !== "sudah_diambil" && o.currentStatus !== "dibatalkan"
+  ).length;
+  const lateOrdersCount = allOrders.filter((o) => isOrderLate(o, now)).length;
+  const readyOrdersCount = allOrders.filter((o) => o.currentStatus === "siap_diambil").length;
 
   return (
     <TenantShell
@@ -52,7 +72,9 @@ export default async function DashboardPage() {
               </div>
               <p className="mt-1 text-xs text-slate-600">
                 Modul aktif: <strong>Laundry</strong> · Batas order:{" "}
-                {planSpec.maxOrdersPerMonth ? `${planSpec.maxOrdersPerMonth} order/bulan` : "Tanpa batas wajar"}
+                {planSpec.maxOrdersPerMonth
+                  ? `${planSpec.maxOrdersPerMonth} order/bulan`
+                  : "Tanpa batas wajar"}
               </p>
             </div>
             <Link
@@ -60,7 +82,7 @@ export default async function DashboardPage() {
               className="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-300 text-slate-700 hover:bg-slate-50"
             >
               {canCreateOrder && session.tenant.onboardingCompletedAt
-                ? "Lihat Pengaturan Outlet"
+                ? "Pengaturan Outlet"
                 : "Lanjutkan Onboarding"}
             </Link>
           </section>
@@ -84,20 +106,29 @@ export default async function DashboardPage() {
                   </h2>
                   <p className="mt-1 text-sm text-slate-600">
                     {canCreateOrder
-                      ? `Saat ini tersedia ${activeServiceCount} layanan aktif. Alur kasir input order cepat penuh akan dibuka pada Sprint 2.`
+                      ? `${activeServiceCount} layanan aktif · ${activeOrdersCount} order sedang diproses · ${readyOrdersCount} siap diambil${lateOrdersCount > 0 ? ` · ${lateOrdersCount} terlambat` : ""}.`
                       : "Belum ada layanan aktif. Tambahkan minimal 1 layanan (kiloan, satuan, atau paket) agar kasir bisa mulai membuat order."}
                   </p>
                 </div>
               </div>
 
               {canCreateOrder ? (
-                <Link
-                  href="/layanan"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800"
-                >
-                  <PlusCircle className="w-4 h-4" />
-                  Buat Order (Sprint 2) · Kelola Layanan
-                </Link>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    href="/order/baru"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800"
+                  >
+                    <PlusCircle className="w-4 h-4" />
+                    Buat Order Cepat
+                  </Link>
+                  <Link
+                    href="/order"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-semibold hover:bg-slate-50"
+                  >
+                    <ClipboardList className="w-4 h-4" />
+                    Papan Status
+                  </Link>
+                </div>
               ) : (
                 <Link
                   href={session.role === "owner" ? "/layanan?dari=buat-order" : "/dashboard"}
@@ -111,46 +142,82 @@ export default async function DashboardPage() {
           </section>
         )}
 
-        {/* Tampilan khusus Staf Produksi (US-2: tidak menampilkan menu/angka keuangan atau pengaturan harga) */}
+        {/* Tampilan khusus Staf Produksi (US-2: nol angka keuangan, fokus kerja cucian & keterlambatan) */}
         {session.role === "staf_produksi" && (
-          <section className="bg-white border border-slate-200 rounded-2xl p-5">
-            <h1 className="text-lg font-bold text-slate-900">Daftar Kerja Produksi</h1>
-            <p className="mt-1 text-sm text-slate-600">
-              Anda masuk sebagai <strong>Staf Produksi</strong>. Papan tahap cucian 6 status
-              (diterima &rarr; dicuci &rarr; dikeringkan &rarr; disetrika &rarr; siap diambil &rarr;
-              sudah diambil) akan hadir pada Sprint 2–3.
-            </p>
-            <div className="mt-4 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-              Sesuai pembagian peran outlet, akun Staf Produksi hanya fokus pada proses pengerjaan
-              cucian dan tidak memiliki akses ke laporan keuangan, pembayaran, atau pengaturan
-              harga.
+          <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="text-lg font-bold text-slate-900">Ringkasan Kerja Produksi</h1>
+                <p className="mt-1 text-sm text-slate-600">
+                  {activeOrdersCount} cucian aktif · {readyOrdersCount} siap diambil
+                  {lateOrdersCount > 0 ? ` · ${lateOrdersCount} melewati estimasi` : ""}.
+                </p>
+              </div>
+              <Link
+                href="/order"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800"
+              >
+                <ClipboardList className="w-4 h-4" />
+                Buka Papan Produksi
+              </Link>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+              Sesuai pembagian peran outlet, akun Staf Produksi hanya fokus pada pembaruan status
+              pengerjaan cucian dan tidak memiliki akses ke laporan keuangan, pembayaran, atau
+              pengaturan harga.
             </div>
           </section>
         )}
 
-        {/* Pintasan cepat untuk Owner */}
-        {session.role === "owner" && (
-          <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {/* Pintasan cepat untuk Owner & Kasir */}
+        {session.role !== "staf_produksi" && (
+          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <Link
-              href="/layanan"
+              href="/order"
               className="bg-white border border-slate-200 rounded-2xl p-5 hover:border-teal-500 transition-colors"
             >
-              <Tag className="w-5 h-5 text-teal-700" />
-              <h3 className="mt-2 font-semibold text-slate-900">Layanan &amp; Harga</h3>
+              <ClipboardList className="w-5 h-5 text-teal-700" />
+              <h3 className="mt-2 font-semibold text-slate-900">Order &amp; Papan Status</h3>
               <p className="mt-1 text-xs text-slate-600">
-                {activeServiceCount} layanan aktif · Atur kiloan (berat min.), satuan, dan paket.
+                {activeOrdersCount} order berjalan · {lateOrdersCount} terlambat · Pantau 6 tahap
+                cucian &amp; pelunasan.
               </p>
             </Link>
             <Link
-              href="/staf"
+              href="/pelanggan"
               className="bg-white border border-slate-200 rounded-2xl p-5 hover:border-teal-500 transition-colors"
             >
-              <Users className="w-5 h-5 text-teal-700" />
-              <h3 className="mt-2 font-semibold text-slate-900">Kelola Akun Staf</h3>
+              <Contact className="w-5 h-5 text-teal-700" />
+              <h3 className="mt-2 font-semibold text-slate-900">Data Pelanggan</h3>
               <p className="mt-1 text-xs text-slate-600">
-                Tambah akun Kasir dan Staf Produksi dengan hak akses terpisah di server.
+                Cari cepat, catatan alergi deterjen, peringatan duplikat WA, dan riwayat cucian.
               </p>
             </Link>
+            {session.role === "owner" && (
+              <>
+                <Link
+                  href="/layanan"
+                  className="bg-white border border-slate-200 rounded-2xl p-5 hover:border-teal-500 transition-colors"
+                >
+                  <Tag className="w-5 h-5 text-teal-700" />
+                  <h3 className="mt-2 font-semibold text-slate-900">Layanan &amp; Harga</h3>
+                  <p className="mt-1 text-xs text-slate-600">
+                    {activeServiceCount} layanan aktif · Atur kiloan (berat min.), satuan, dan
+                    paket.
+                  </p>
+                </Link>
+                <Link
+                  href="/staf"
+                  className="bg-white border border-slate-200 rounded-2xl p-5 hover:border-teal-500 transition-colors"
+                >
+                  <Users className="w-5 h-5 text-teal-700" />
+                  <h3 className="mt-2 font-semibold text-slate-900">Kelola Akun Staf</h3>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Tambah akun Kasir dan Staf Produksi dengan hak akses terpisah di server.
+                  </p>
+                </Link>
+              </>
+            )}
           </section>
         )}
       </div>

@@ -1,11 +1,24 @@
-import { eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { orderItems, orders } from "@/db/schema";
+import { getDb } from "@/db";
+import {
+  customers,
+  orderItems,
+  orders,
+  orderStatusHistory,
+  payments,
+  users,
+} from "@/db/schema";
 import { rejectClientTenantIdParam, requireTenantAuth } from "@/lib/auth";
+import { isOrderLate } from "@/lib/operating-hours";
 import { stripOrderFinancialFields } from "@/lib/orders";
 
 const uuidSchema = z.string().uuid();
+
+const patchOrderSchema = z.object({
+  estimatedCompletionAt: z.string().datetime("Format estimasi selesai tidak valid"),
+});
 
 export async function GET(
   req: Request,
@@ -30,11 +43,50 @@ export async function GET(
     return NextResponse.json({ error: "Order tidak ditemukan." }, { status: 404 });
   }
 
-  const items = await auth.session.scope.findMany(orderItems, eq(orderItems.orderId, order.id));
+  const db = getDb();
+  const [customer, items, historyRows] = await Promise.all([
+    auth.session.scope.findById(customers, order.customerId),
+    auth.session.scope.findMany(orderItems, eq(orderItems.orderId, order.id)),
+    db
+      .select({
+        id: orderStatusHistory.id,
+        fromStatus: orderStatusHistory.fromStatus,
+        toStatus: orderStatusHistory.toStatus,
+        changedBy: orderStatusHistory.changedBy,
+        changedByName: users.name,
+        changedAt: orderStatusHistory.changedAt,
+        source: orderStatusHistory.source,
+        reason: orderStatusHistory.reason,
+      })
+      .from(orderStatusHistory)
+      .innerJoin(
+        users,
+        and(
+          eq(orderStatusHistory.changedBy, users.id),
+          eq(orderStatusHistory.tenantId, users.tenantId)
+        )
+      )
+      .where(and(auth.session.scope.whereTenant(orderStatusHistory), eq(orderStatusHistory.orderId, order.id)))
+      .orderBy(desc(orderStatusHistory.changedAt)),
+  ]);
 
+  const orderWithLate = {
+    ...order,
+    customerName: customer?.name ?? "",
+    isLate: isOrderLate(order),
+  };
+
+  // US-2: Staf produksi tidak pernah melihat data keuangan atau pembayaran
   if (auth.session.role === "staf_produksi") {
     return NextResponse.json({
-      order: stripOrderFinancialFields(order),
+      order: stripOrderFinancialFields(orderWithLate),
+      customer: customer
+        ? {
+            id: customer.id,
+            name: customer.name,
+            notes: customer.notes,
+          }
+        : null,
       items: items.map((i) => ({
         id: i.id,
         serviceNameSnapshot: i.serviceNameSnapshot,
@@ -42,14 +94,91 @@ export async function GET(
         unitSnapshot: i.unitSnapshot,
         quantity: Number(i.quantity),
       })),
+      history: historyRows,
     });
   }
 
+  const paymentRows = await db
+    .select({
+      id: payments.id,
+      amount: payments.amount,
+      method: payments.method,
+      paymentType: payments.paymentType,
+      paidAt: payments.paidAt,
+      recordedBy: payments.recordedBy,
+      recordedByName: users.name,
+    })
+    .from(payments)
+    .innerJoin(
+      users,
+      and(eq(payments.recordedBy, users.id), eq(payments.tenantId, users.tenantId))
+    )
+    .where(and(auth.session.scope.whereTenant(payments), eq(payments.orderId, order.id)))
+    .orderBy(desc(payments.paidAt));
+
+  const paidTotal = paymentRows.reduce((sum, p) => sum + p.amount, 0);
+
   return NextResponse.json({
-    order,
+    order: {
+      ...orderWithLate,
+      paidTotal,
+    },
+    customer,
     items: items.map((i) => ({
       ...i,
       quantity: Number(i.quantity),
     })),
+    history: historyRows,
+    payments: paymentRows,
+  });
+}
+
+export async function PATCH(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Format JSON tidak valid." }, { status: 400 });
+  }
+
+  const clientTenantErr = rejectClientTenantIdParam(req, body);
+  if (clientTenantErr) return clientTenantErr;
+
+  const auth = await requireTenantAuth(req, {
+    allowedRoles: ["owner", "kasir"],
+    resourceLabel: "perubahan estimasi order",
+  });
+  if (!auth.ok) return auth.response;
+
+  const { id } = await context.params;
+  if (!uuidSchema.safeParse(id).success) {
+    return NextResponse.json({ error: "Order tidak ditemukan." }, { status: 404 });
+  }
+
+  const parsed = patchOrderSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? "Data perubahan order tidak valid." },
+      { status: 400 }
+    );
+  }
+
+  const updated = await auth.session.scope.updateById(orders, id, {
+    estimatedCompletionAt: new Date(parsed.data.estimatedCompletionAt),
+    updatedAt: new Date(),
+  });
+
+  if (!updated) {
+    return NextResponse.json({ error: "Order tidak ditemukan." }, { status: 404 });
+  }
+
+  return NextResponse.json({
+    order: {
+      ...updated,
+      isLate: isOrderLate(updated),
+    },
   });
 }

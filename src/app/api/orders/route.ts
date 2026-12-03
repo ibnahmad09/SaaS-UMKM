@@ -1,14 +1,16 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, ilike, or } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { orderItems, orders } from "@/db/schema";
+import { customers, orderItems, orders, type OrderStatus } from "@/db/schema";
 import { rejectClientTenantIdParam, requireTenantAuth } from "@/lib/auth";
+import { isOrderLate } from "@/lib/operating-hours";
 import {
   createTenantOrder,
   OrderDomainError,
   stripOrderFinancialFields,
 } from "@/lib/orders";
+import { normalizeIndonesianWhatsapp } from "@/lib/whatsapp";
 
 const createOrderSchema = z.object({
   customerId: z.string().uuid("ID pelanggan tidak valid"),
@@ -21,10 +23,26 @@ const createOrderSchema = z.object({
     )
     .min(1, "Minimal 1 item layanan"),
   discount: z.number().int().min(0).optional(),
+  discountType: z.enum(["nominal", "persen"]).optional(),
+  discountValue: z.number().int().min(0).optional(),
   extraFee: z.number().int().min(0).optional(),
   extraFeeNote: z.string().trim().max(200).nullable().optional(),
+  estimatedCompletionAt: z.string().datetime().nullable().optional(),
+  paymentMode: z.enum(["dp", "lunas", "bayar_saat_ambil"]).optional(),
+  initialPaymentAmount: z.number().int().min(0).optional(),
+  initialPaymentMethod: z.enum(["tunai", "transfer", "qris_statis"]).optional(),
   clientUuid: z.string().uuid().optional(),
 });
+
+const VALID_STATUSES = new Set<OrderStatus>([
+  "diterima",
+  "dicuci",
+  "dikeringkan",
+  "disetrika",
+  "siap_diambil",
+  "sudah_diambil",
+  "dibatalkan",
+]);
 
 export async function GET(req: Request) {
   const clientTenantErr = rejectClientTenantIdParam(req);
@@ -36,21 +54,78 @@ export async function GET(req: Request) {
   });
   if (!auth.ok) return auth.response;
 
+  const url = new URL(req.url);
+  const statusParam = url.searchParams.get("status")?.trim() ?? "";
+  const q = url.searchParams.get("q")?.trim() ?? "";
+  const lateOnly = url.searchParams.get("lateOnly") === "true";
+  const unpaidOnly = url.searchParams.get("unpaidOnly") === "true";
+
+  // US-2: Staf produksi tidak boleh menyaring order berdasarkan status keuangan/belum lunas
+  if (unpaidOnly && auth.session.role === "staf_produksi") {
+    return NextResponse.json(
+      { error: "Peran 'staf_produksi' tidak memiliki izin mengakses filter tagihan/keuangan." },
+      { status: 403 }
+    );
+  }
+
   const db = getDb();
+  const conditions = [auth.session.scope.whereTenant(orders)];
+  if (statusParam && VALID_STATUSES.has(statusParam as OrderStatus)) {
+    conditions.push(eq(orders.currentStatus, statusParam as OrderStatus));
+  }
+  if (q) {
+    const normalizedQ = normalizeIndonesianWhatsapp(q);
+    conditions.push(
+      or(
+        ilike(orders.orderNumber, `%${q}%`),
+        ilike(customers.name, `%${q}%`),
+        ilike(customers.whatsapp, `%${q}%`),
+        ...(normalizedQ ? [ilike(customers.whatsappNormalized, `%${normalizedQ}%`)] : [])
+      )!
+    );
+  }
+
   const rows = await db
-    .select()
+    .select({
+      order: orders,
+      customerName: customers.name,
+      customerWhatsapp: customers.whatsapp,
+      customerNotes: customers.notes,
+    })
     .from(orders)
-    .where(auth.session.scope.whereTenant(orders))
+    .innerJoin(
+      customers,
+      and(eq(orders.customerId, customers.id), eq(orders.tenantId, customers.tenantId))
+    )
+    .where(and(...conditions))
     .orderBy(desc(orders.createdAt));
+
+  const now = new Date();
+  const enriched = rows
+    .map((r) => ({
+      ...r.order,
+      customerName: r.customerName,
+      customerWhatsapp: auth.session.role === "staf_produksi" ? undefined : r.customerWhatsapp,
+      customerNotes: r.customerNotes,
+      isLate: isOrderLate(r.order, now),
+    }))
+    .filter((o) => {
+      if (lateOnly && !o.isLate) return false;
+      if (unpaidOnly && o.remainingBalance <= 0) return false;
+      return true;
+    });
 
   // US-2: Staf produksi tidak boleh melihat data nominal/keuangan order
   if (auth.session.role === "staf_produksi") {
     return NextResponse.json({
-      orders: rows.map((row) => stripOrderFinancialFields(row)),
+      orders: enriched.map((row) => ({
+        ...stripOrderFinancialFields(row),
+        customerNotes: row.customerNotes,
+      })),
     });
   }
 
-  return NextResponse.json({ orders: rows });
+  return NextResponse.json({ orders: enriched });
 }
 
 export async function POST(req: Request) {
@@ -88,6 +163,7 @@ export async function POST(req: Request) {
           ...item,
           quantity: Number(item.quantity),
         })),
+        payments: result.payments,
         idempotentReplay: result.idempotentReplay,
       },
       { status: result.idempotentReplay ? 200 : 201 }
@@ -104,6 +180,9 @@ export async function POST(req: Request) {
 export async function HEAD(req: Request) {
   const auth = await requireTenantAuth(req);
   if (!auth.ok) return auth.response;
-  const items = await auth.session.scope.findMany(orderItems, eq(orderItems.tenantId, auth.session.tenantId));
+  const items = await auth.session.scope.findMany(
+    orderItems,
+    eq(orderItems.tenantId, auth.session.tenantId)
+  );
   return new NextResponse(null, { status: 200, headers: { "x-item-count": String(items.length) } });
 }

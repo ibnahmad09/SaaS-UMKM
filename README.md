@@ -1,8 +1,15 @@
-# Mall Digital UMKM — Modul Laundry (Sprint 1: Fondasi)
+# Mall Digital UMKM — Modul Laundry (Sprint 1 & Sprint 2)
 
 Monolith Next.js (App Router) + PostgreSQL + Drizzle ORM + PWA-ready untuk SaaS multi-tenant UMKM Indonesia dengan modul vertikal pertama **Laundry**.
 
-## Cakupan Sprint 1
+## Cakupan Sprint 2 — Order Core (tambahan di atas Sprint 1)
+
+1. **Data Pelanggan (US-3):** CRUD pelanggan per tenant (`/pelanggan`, `/api/customers`), peringatan duplikat nomor WhatsApp lintas format dalam tenant yang sama, catatan khusus pelanggan (mis. alergi deterjen), pencarian cepat, tambah pelanggan inline di form order, dan riwayat cucian per pelanggan.
+2. **Buat Order Cepat (US-4):** Form satu layar (`/order/baru`), multi-item (`kiloan`/`satuan`/`paket`), berat minimum kiloan ditegakkan per item, harga snapshot (`order_items.*_snapshot`), diskon nominal/persen, biaya tambahan wajib catatan, nomor order berurutan unik per tenant (`ORD-YYYYMMDD-0001`), serta estimasi selesai otomatis dari durasi terpanjang disesuaikan jam operasional outlet (dapat diubah manual).
+3. **Status 6 Tahap & Riwayat (US-6):** Papan status (`/order`, `/order/[id]`, `PATCH /api/orders/[id]/status`): `diterima → dicuci → dikeringkan → disetrika → siap_diambil → sudah_diambil` (layanan tanpa setrika boleh melewati `disetrika`), penanda `TERLAMBAT`, riwayat lengkap (`order_status_history`), dan mundur status hanya oleh Owner dengan alasan tercatat.
+4. **Pembayaran Manual & Konsistensi Tagihan (US-7):** Pola DP / lunas / bayar saat ambil, metode tunai / transfer / QRIS statis (`/api/payments`, `/api/orders/[id]/payments`), sisa tagihan konsisten `total - diskon + biaya tambahan - pembayaran`, serta blokir "sudah diambil" saat belum lunas kecuali ada konfirmasi eksplisit tercatat oleh kasir/owner.
+
+## Cakupan Sprint 1 — Fondasi
 
 1. **Repo & CI:** Monolith Next.js + PostgreSQL, migrasi dari nol (`drizzle/0001_sprint1_foundation.sql`), seed 2 tenant contoh + admin platform, workflow CI (`.github/workflows/ci.yml`), dan perintah uji satu klik.
 2. **Skema Inti:** 13 tabel PRD v1.0 + 4 tabel Addendum v1.1 (`tenant_modules`, `usage_counters`, `plan_changes`, `admin_audit_logs`) + 2 tabel auth terpisah (`platform_admins`, `auth_sessions`). Seluruh tabel bisnis memiliki `tenant_id NOT NULL`, terindeks, dengan unik gabungan dan composite foreign key `(tenant_id, ...)`.

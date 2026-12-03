@@ -29,12 +29,15 @@ export type OrderStatus =
   | "dibatalkan";
 export type PaymentMethod = "tunai" | "transfer" | "qris_statis";
 export type PaymentType = "dp" | "pelunasan" | "penuh";
+export type DiscountType = "nominal" | "persen";
+export type OrderPaymentMode = "dp" | "lunas" | "bayar_saat_ambil";
 export type ModuleName = "laundry" | "kelontong" | "bucket";
 
 export interface OperatingHours {
   open: string;
   close: string;
   days: string[];
+  timezoneOffsetMinutes?: number;
 }
 
 // 1. roles (referensi global)
@@ -207,10 +210,20 @@ export const orders = pgTable(
     estimatedCompletionAt: timestamp("estimated_completion_at", { withTimezone: true }),
     subtotal: integer("subtotal").notNull().default(0),
     discount: integer("discount").notNull().default(0),
+    discountType: text("discount_type").$type<DiscountType>().notNull().default("nominal"),
+    discountValue: integer("discount_value").notNull().default(0),
     extraFee: integer("extra_fee").notNull().default(0),
     extraFeeNote: text("extra_fee_note"),
     total: integer("total").notNull().default(0),
     remainingBalance: integer("remaining_balance").notNull().default(0),
+    paymentMode: text("payment_mode")
+      .$type<OrderPaymentMode>()
+      .notNull()
+      .default("bayar_saat_ambil"),
+    unpaidPickupConfirmed: boolean("unpaid_pickup_confirmed").notNull().default(false),
+    unpaidPickupConfirmedBy: uuid("unpaid_pickup_confirmed_by"),
+    unpaidPickupConfirmedAt: timestamp("unpaid_pickup_confirmed_at", { withTimezone: true }),
+    unpaidPickupReason: text("unpaid_pickup_reason"),
     publicTrackingToken: text("public_tracking_token").notNull().unique(),
     clientUuid: uuid("client_uuid").notNull(),
     createdBy: uuid("created_by").notNull(),
@@ -459,6 +472,24 @@ export const adminAuditLogs = pgTable(
   ]
 );
 
+// 20. order_sequences (Sprint 2 — nomor urut order atomik per tenant per hari)
+export const orderSequences = pgTable(
+  "order_sequences",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    sequenceDate: varchar("sequence_date", { length: 8 }).notNull(),
+    lastNumber: integer("last_number").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_order_sequences_tenant_id").on(table.tenantId),
+    unique("uq_order_sequences_tenant_date").on(table.tenantId, table.sequenceDate),
+  ]
+);
+
 export const schema = {
   roles,
   tenants,
@@ -468,6 +499,7 @@ export const schema = {
   customers,
   services,
   orders,
+  orderSequences,
   orderItems,
   orderStatusHistory,
   payments,

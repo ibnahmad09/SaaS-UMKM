@@ -1,14 +1,17 @@
+import { and, desc, eq, ne } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { customers } from "@/db/schema";
+import { getDb } from "@/db";
+import { customers, orders } from "@/db/schema";
 import { rejectClientTenantIdParam, requireTenantAuth } from "@/lib/auth";
+import { isOrderLate } from "@/lib/operating-hours";
 import { isValidIndonesianWhatsapp, normalizeIndonesianWhatsapp } from "@/lib/whatsapp";
 
 const uuidSchema = z.string().uuid();
 
 const updateCustomerSchema = z.object({
-  name: z.string().trim().min(2).max(120).optional(),
-  whatsapp: z.string().trim().min(9).optional(),
+  name: z.string().trim().min(2, "Nama pelanggan minimal 2 karakter").max(120).optional(),
+  whatsapp: z.string().trim().min(9, "Nomor WhatsApp minimal 9 digit").optional(),
   shortAddress: z.string().trim().max(250).nullable().optional(),
   notes: z.string().trim().max(300).nullable().optional(),
 });
@@ -36,7 +39,21 @@ export async function GET(
     return NextResponse.json({ error: "Pelanggan tidak ditemukan." }, { status: 404 });
   }
 
-  return NextResponse.json({ customer });
+  // US-3: Riwayat cucian per pelanggan (terikat tenant)
+  const db = getDb();
+  const customerOrders = await db
+    .select()
+    .from(orders)
+    .where(and(auth.session.scope.whereTenant(orders), eq(orders.customerId, customer.id)))
+    .orderBy(desc(orders.createdAt));
+
+  return NextResponse.json({
+    customer,
+    orders: customerOrders.map((o) => ({
+      ...o,
+      isLate: isOrderLate(o),
+    })),
+  });
 }
 
 export async function PATCH(
@@ -64,6 +81,11 @@ export async function PATCH(
     return NextResponse.json({ error: "Pelanggan tidak ditemukan." }, { status: 404 });
   }
 
+  const existingCustomer = await auth.session.scope.findById(customers, id);
+  if (!existingCustomer) {
+    return NextResponse.json({ error: "Pelanggan tidak ditemukan." }, { status: 404 });
+  }
+
   const parsed = updateCustomerSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
@@ -80,8 +102,23 @@ export async function PATCH(
     if (!isValidIndonesianWhatsapp(parsed.data.whatsapp)) {
       return NextResponse.json({ error: "Format nomor WhatsApp tidak valid." }, { status: 400 });
     }
+    const normalized = normalizeIndonesianWhatsapp(parsed.data.whatsapp);
+    const duplicate = await auth.session.scope.findMany(
+      customers,
+      and(eq(customers.whatsappNormalized, normalized), ne(customers.id, id))
+    );
+    if (duplicate[0]) {
+      return NextResponse.json(
+        {
+          error: `Nomor WhatsApp ${normalized} sudah terdaftar pada pelanggan "${duplicate[0].name}" di outlet ini.`,
+          code: "DUPLICATE_CUSTOMER_WHATSAPP",
+          existingCustomer: duplicate[0],
+        },
+        { status: 409 }
+      );
+    }
     updatePayload.whatsapp = parsed.data.whatsapp;
-    updatePayload.whatsappNormalized = normalizeIndonesianWhatsapp(parsed.data.whatsapp);
+    updatePayload.whatsappNormalized = normalized;
   }
 
   const updated = await auth.session.scope.updateById(customers, id, updatePayload);
@@ -110,10 +147,23 @@ export async function DELETE(
     return NextResponse.json({ error: "Pelanggan tidak ditemukan." }, { status: 404 });
   }
 
-  const deleted = await auth.session.scope.deleteById(customers, id);
-  if (!deleted) {
+  const existing = await auth.session.scope.findById(customers, id);
+  if (!existing) {
     return NextResponse.json({ error: "Pelanggan tidak ditemukan." }, { status: 404 });
   }
 
+  const existingOrders = await auth.session.scope.findMany(orders, eq(orders.customerId, id));
+  if (existingOrders.length > 0) {
+    return NextResponse.json(
+      {
+        error:
+          "Pelanggan ini sudah memiliki riwayat order sehingga tidak dapat dihapus.",
+        code: "CUSTOMER_HAS_ORDERS",
+      },
+      { status: 409 }
+    );
+  }
+
+  await auth.session.scope.deleteById(customers, id);
   return NextResponse.json({ message: "Pelanggan berhasil dihapus." });
 }
