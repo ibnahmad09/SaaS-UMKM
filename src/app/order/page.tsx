@@ -25,6 +25,8 @@ interface OrderListItem {
   isLate: boolean;
   total?: number;
   remainingBalance?: number;
+  hasPaymentConflict?: boolean;
+  paymentConflictCount?: number;
   createdAt: string;
 }
 
@@ -339,6 +341,12 @@ export default function OrdersBoardPage() {
                           {order.remainingBalance > 0
                             ? `Sisa ${formatRupiah(order.remainingBalance)}`
                             : "Lunas"}
+                        </span>
+                      )}
+                      {!isStaffProduksi && order.hasPaymentConflict && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
+                          <AlertTriangle className="w-3 h-3" />
+                          Konflik pembayaran
                         </span>
                       )}
                     </div>

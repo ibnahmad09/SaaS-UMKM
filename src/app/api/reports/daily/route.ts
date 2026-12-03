@@ -1,7 +1,15 @@
-import { and, desc, eq, gte, lt } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lt } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { customers, expenses, orders, payments, tenants, users } from "@/db/schema";
+import {
+  customers,
+  expenses,
+  orders,
+  orderStatusHistory,
+  payments,
+  tenants,
+  users,
+} from "@/db/schema";
 import { rejectClientTenantIdParam, requireTenantAuth } from "@/lib/auth";
 import { getLocalDateIso, getLocalDayUtcRange, isOrderLate } from "@/lib/operating-hours";
 import {
@@ -63,32 +71,47 @@ export async function GET(req: Request) {
 
   const { startUtc, endUtc } = getLocalDayUtcRange(reportDate, tenantRow?.operatingHours);
 
-  const dayOrders = await db
-    .select()
-    .from(orders)
-    .where(
-      and(
-        session.scope.whereTenant(orders),
-        gte(orders.createdAt, startUtc),
-        lt(orders.createdAt, endUtc)
+  const [dayOrders, allTenantOrders, readyHistoryRows] = await Promise.all([
+    db
+      .select()
+      .from(orders)
+      .where(
+        and(
+          session.scope.whereTenant(orders),
+          gte(orders.createdAt, startUtc),
+          lt(orders.createdAt, endUtc)
+        )
+      ),
+    db
+      .select({
+        order: orders,
+        customerName: customers.name,
+        customerWhatsapp: customers.whatsapp,
+      })
+      .from(orders)
+      .innerJoin(
+        customers,
+        and(eq(orders.customerId, customers.id), eq(orders.tenantId, customers.tenantId))
       )
-    );
-
-  const allTenantOrders = await db
-    .select({
-      order: orders,
-      customerName: customers.name,
-      customerWhatsapp: customers.whatsapp,
-    })
-    .from(orders)
-    .innerJoin(
-      customers,
-      and(eq(orders.customerId, customers.id), eq(orders.tenantId, customers.tenantId))
-    )
-    .where(session.scope.whereTenant(orders))
-    .orderBy(desc(orders.createdAt));
+      .where(session.scope.whereTenant(orders))
+      .orderBy(desc(orders.createdAt)),
+    // Penyelesaian produksi terpisah: jumlah order unik yang mencapai status siap_diambil pada tanggal laporan
+    db
+      .select({ orderId: orderStatusHistory.orderId })
+      .from(orderStatusHistory)
+      .where(
+        and(
+          session.scope.whereTenant(orderStatusHistory),
+          eq(orderStatusHistory.toStatus, "siap_diambil"),
+          isNull(orderStatusHistory.conflictNote),
+          gte(orderStatusHistory.changedAt, startUtc),
+          lt(orderStatusHistory.changedAt, endUtc)
+        )
+      ),
+  ]);
 
   const ordersCreatedCount = dayOrders.filter((o) => o.currentStatus !== "dibatalkan").length;
+  const readyTodayCount = new Set(readyHistoryRows.map((r) => r.orderId)).size;
   const completedTodayCount = allTenantOrders.filter(
     (r) =>
       r.order.currentStatus === "sudah_diambil" &&
@@ -105,6 +128,7 @@ export async function GET(req: Request) {
       scope: "order_summary_only",
       date: reportDate,
       ordersCreatedCount,
+      readyTodayCount,
       completedOrdersCount: completedTodayCount,
       inProgressOrdersCount,
       totalOrders: allTenantOrders.length,
@@ -197,6 +221,7 @@ export async function GET(req: Request) {
     csvExportAllowed: entitlements.planSpec.csvExport,
     reportWindowDays: entitlements.planSpec.reportWindowDays,
     ordersCreatedCount,
+    readyTodayCount,
     completedOrdersCount: completedTodayCount,
     inProgressOrdersCount,
     paymentsCount: dayPayments.length,

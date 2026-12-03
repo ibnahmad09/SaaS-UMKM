@@ -1,6 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
+  customers,
   orderItems,
   orders,
   orderStatusHistory,
@@ -16,7 +17,32 @@ import { ORDER_STATUS_LABELS } from "./order-status";
 // Token publik dihasilkan lewat generateOpaqueToken(24) -> 48 karakter hex acak (192-bit entropi)
 const PUBLIC_TOKEN_REGEX = /^[a-f0-9]{48}$/;
 
+const COMMON_HONORIFICS = new Set(["ibu", "bapak", "pak", "bu", "kak", "mas", "mbak"]);
+
+/**
+ * Menyamarkan nama pelanggan untuk halaman publik (nota & lacak):
+ * - Setiap kata nama -> huruf pertama + "***" (mis. "Dewi Lestari" -> "D*** L***")
+ * - Kata sapaan umum (Ibu/Bapak/Pak/Bu/Kak/Mas/Mbak) tampil utuh (mis. "Ibu Dewi" -> "Ibu D***")
+ * - Nama utuh dan nomor WhatsApp tidak pernah ikut ke payload publik.
+ */
+export function maskCustomerName(rawName: string): string {
+  const words = rawName.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "-";
+
+  const maskedWords = words.map((word) => {
+    const cleanAlpha = word.replace(/[^a-zA-ZÀ-ÿ]/g, "");
+    if (cleanAlpha && COMMON_HONORIFICS.has(cleanAlpha.toLowerCase())) {
+      return word;
+    }
+    const firstChar = Array.from(word)[0] ?? "";
+    return `${firstChar}***`;
+  });
+
+  return maskedWords.join(" ");
+}
+
 export interface PublicOrderTrackPayload {
+  customerNameMasked: string;
   outlet: {
     businessName: string;
     city: string;
@@ -25,6 +51,7 @@ export interface PublicOrderTrackPayload {
   };
   order: {
     orderNumber: string;
+    customerNameMasked: string;
     currentStatus: OrderStatus;
     currentStatusLabel: string;
     estimatedCompletionAt: string | null;
@@ -88,6 +115,7 @@ export async function getPublicOrderByToken(
   const rows = await db
     .select({
       order: orders,
+      customerName: customers.name,
       businessName: tenants.businessName,
       city: tenants.city,
       address: tenants.address,
@@ -95,6 +123,10 @@ export async function getPublicOrderByToken(
     })
     .from(orders)
     .innerJoin(tenants, eq(orders.tenantId, tenants.id))
+    .innerJoin(
+      customers,
+      and(eq(orders.customerId, customers.id), eq(orders.tenantId, customers.tenantId))
+    )
     .where(eq(orders.publicTrackingToken, token))
     .limit(1);
 
@@ -104,6 +136,7 @@ export async function getPublicOrderByToken(
   }
 
   const { order } = found;
+  const customerNameMasked = maskCustomerName(found.customerName);
   const [itemRows, paymentRows, historyRows] = await Promise.all([
     db
       .select()
@@ -113,7 +146,13 @@ export async function getPublicOrderByToken(
     db
       .select()
       .from(payments)
-      .where(and(eq(payments.tenantId, order.tenantId), eq(payments.orderId, order.id)))
+      .where(
+        and(
+          eq(payments.tenantId, order.tenantId),
+          eq(payments.orderId, order.id),
+          eq(payments.conflictFlag, false)
+        )
+      )
       .orderBy(asc(payments.paidAt)),
     db
       .select()
@@ -133,6 +172,7 @@ export async function getPublicOrderByToken(
     computedRemaining === 0 ? "lunas" : paidTotal > 0 ? "dp" : "belum_bayar";
 
   return {
+    customerNameMasked,
     outlet: {
       businessName: found.businessName,
       city: found.city,
@@ -141,6 +181,7 @@ export async function getPublicOrderByToken(
     },
     order: {
       orderNumber: order.orderNumber,
+      customerNameMasked,
       currentStatus: order.currentStatus,
       currentStatusLabel: ORDER_STATUS_LABELS[order.currentStatus],
       estimatedCompletionAt: order.estimatedCompletionAt

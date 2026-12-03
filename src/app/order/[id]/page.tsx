@@ -44,6 +44,8 @@ interface OrderDetailData {
     total?: number;
     paidTotal?: number;
     remainingBalance?: number;
+    hasPaymentConflict?: boolean;
+    paymentConflictCount?: number;
     unpaidPickupConfirmed?: boolean;
     unpaidPickupReason?: string | null;
     publicTrackingToken?: string;
@@ -81,6 +83,8 @@ interface OrderDetailData {
     method: PaymentMethod;
     paymentType: PaymentType;
     paidAt: string;
+    conflictFlag?: boolean;
+    conflictNote?: string | null;
     recordedByName: string;
   }>;
   notificationLogs?: Array<{
@@ -318,6 +322,12 @@ export default function OrderDetailPage() {
                       <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full bg-red-100 text-red-800">
                         <AlertTriangle className="w-3.5 h-3.5" />
                         TERLAMBAT
+                      </span>
+                    )}
+                    {!isStaffProduksi && detail.order.hasPaymentConflict && (
+                      <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-900 border border-rose-300">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Konflik pembayaran
                       </span>
                     )}
                   </div>
@@ -619,6 +629,25 @@ export default function OrderDetailPage() {
                     </form>
                   )}
 
+                {detail.order.hasPaymentConflict && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-950 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold">
+                        Konflik pembayaran terdeteksi ({detail.order.paymentConflictCount ?? 1}{" "}
+                        catatan)
+                      </p>
+                      <p className="mt-0.5">
+                        Pembayaran dari antrean offline bertabrakan dengan tagihan server dan tidak
+                        menimpa pembayaran lama. Mohon verifikasi manual oleh Pemilik sesuai SOP.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 {/* Riwayat Pembayaran */}
                 <div className="space-y-2">
                   <p className="text-xs font-semibold text-slate-700">Riwayat Pembayaran</p>
@@ -628,18 +657,38 @@ export default function OrderDetailPage() {
                     detail.payments.map((p) => (
                       <div
                         key={p.id}
-                        className="p-3 rounded-xl border border-slate-200 flex items-center justify-between text-xs"
+                        className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                          p.conflictFlag
+                            ? "bg-rose-50 border-rose-300"
+                            : "border-slate-200 bg-white"
+                        }`}
                       >
                         <div>
-                          <p className="font-semibold text-slate-900">
-                            {PAYMENT_TYPE_LABELS[p.paymentType]} · {METHOD_LABELS[p.method]}
-                          </p>
-                          <p className="text-slate-500">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-semibold text-slate-900">
+                              {PAYMENT_TYPE_LABELS[p.paymentType]} · {METHOD_LABELS[p.method]}
+                            </p>
+                            {p.conflictFlag && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-200 text-rose-950">
+                                Konflik pembayaran · Perlu verifikasi owner
+                              </span>
+                            )}
+                          </div>
+                          {p.conflictNote && (
+                            <p className="text-rose-800 mt-0.5">{p.conflictNote}</p>
+                          )}
+                          <p className="text-slate-500 mt-0.5">
                             {new Date(p.paidAt).toLocaleString("id-ID")} · dicatat oleh{" "}
                             {p.recordedByName}
                           </p>
                         </div>
-                        <span className="font-bold text-teal-800">{formatRupiah(p.amount)}</span>
+                        <span
+                          className={`font-bold ${
+                            p.conflictFlag ? "text-rose-800 line-through" : "text-teal-800"
+                          }`}
+                        >
+                          {formatRupiah(p.amount)}
+                        </span>
                       </div>
                     ))
                   )}

@@ -2,7 +2,7 @@ import { and, desc, eq, ilike, or } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { customers, orderItems, orders, type OrderStatus } from "@/db/schema";
+import { customers, orderItems, orders, payments, type OrderStatus } from "@/db/schema";
 import { rejectClientTenantIdParam, requireTenantAuth } from "@/lib/auth";
 import { isOrderLate } from "@/lib/operating-hours";
 import {
@@ -115,7 +115,7 @@ export async function GET(req: Request) {
       return true;
     });
 
-  // US-2: Staf produksi tidak boleh melihat data nominal/keuangan order
+  // US-2: Staf produksi tidak boleh melihat data nominal/keuangan order atau penanda konflik pembayaran
   if (auth.session.role === "staf_produksi") {
     return NextResponse.json({
       orders: enriched.map((row) => ({
@@ -125,7 +125,27 @@ export async function GET(req: Request) {
     });
   }
 
-  return NextResponse.json({ orders: enriched });
+  // Penanda konflik pembayaran offline (conflict_flag = true) per order agar terlihat owner/kasir
+  const conflictPaymentRows = await db
+    .select({ orderId: payments.orderId })
+    .from(payments)
+    .where(and(auth.session.scope.whereTenant(payments), eq(payments.conflictFlag, true)));
+
+  const conflictCountByOrder = new Map<string, number>();
+  for (const row of conflictPaymentRows) {
+    conflictCountByOrder.set(row.orderId, (conflictCountByOrder.get(row.orderId) ?? 0) + 1);
+  }
+
+  return NextResponse.json({
+    orders: enriched.map((row) => {
+      const paymentConflictCount = conflictCountByOrder.get(row.id) ?? 0;
+      return {
+        ...row,
+        hasPaymentConflict: paymentConflictCount > 0,
+        paymentConflictCount,
+      };
+    }),
+  });
 }
 
 export async function POST(req: Request) {

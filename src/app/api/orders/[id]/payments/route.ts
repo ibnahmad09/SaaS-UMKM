@@ -47,6 +47,8 @@ export async function GET(
       method: payments.method,
       paymentType: payments.paymentType,
       paidAt: payments.paidAt,
+      conflictFlag: payments.conflictFlag,
+      conflictNote: payments.conflictNote,
       recordedBy: payments.recordedBy,
       recordedByName: users.name,
     })
@@ -58,13 +60,18 @@ export async function GET(
     .where(and(auth.session.scope.whereTenant(payments), eq(payments.orderId, order.id)))
     .orderBy(desc(payments.paidAt));
 
-  const paidTotal = rows.reduce((sum, p) => sum + p.amount, 0);
+  const paidTotal = rows
+    .filter((p) => !p.conflictFlag)
+    .reduce((sum, p) => sum + p.amount, 0);
+  const paymentConflictCount = rows.filter((p) => p.conflictFlag).length;
 
   return NextResponse.json({
     orderId: order.id,
     total: order.total,
     paidTotal,
     remainingBalance: order.remainingBalance,
+    hasPaymentConflict: paymentConflictCount > 0,
+    paymentConflictCount,
     payments: rows,
   });
 }

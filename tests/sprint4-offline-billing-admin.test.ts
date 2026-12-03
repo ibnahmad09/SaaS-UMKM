@@ -24,7 +24,10 @@ import { POST as postOfflineSync } from "@/app/api/sync/offline/route";
 import { GET as getOrders, POST as postOrders } from "@/app/api/orders/route";
 import { GET as getOrderById, PATCH as patchOrderById } from "@/app/api/orders/[id]/route";
 import { PATCH as patchOrderStatus } from "@/app/api/orders/[id]/status/route";
-import { POST as postOrderPayments } from "@/app/api/orders/[id]/payments/route";
+import {
+  GET as getOrderPayments,
+  POST as postOrderPayments,
+} from "@/app/api/orders/[id]/payments/route";
 import { POST as postWhatsappClick } from "@/app/api/orders/[id]/whatsapp-click/route";
 import { GET as getPayments, POST as postPayments } from "@/app/api/payments/route";
 import { GET as getCustomers, POST as postCustomers } from "@/app/api/customers/route";
@@ -286,6 +289,51 @@ describe("Suite Uji Sprint 4 — Offline Idempotency/Konflik, Enforcement Freemi
     expect(allPayAfterConflict).toHaveLength(3);
     expect(allPayAfterConflict.filter((p) => p.conflictFlag)).toHaveLength(1);
     expect(allPayAfterConflict.filter((p) => !p.conflictFlag)).toHaveLength(2);
+
+    // Pastikan penanda konflik pembayaran muncul di API daftar order, detail order, dan pembayaran order (Owner),
+    // tetapi tetap tersembunyi untuk Staf Produksi!
+    const ordersListOwner = await (
+      await getOrders(makeRequest("/api/orders", { tenantToken: ownerAToken }))
+    ).json();
+    const flaggedOrderInList = ordersListOwner.orders.find(
+      (o: { id: string }) => o.id === createdOrderId
+    );
+    expect(flaggedOrderInList.hasPaymentConflict).toBe(true);
+    expect(flaggedOrderInList.paymentConflictCount).toBe(1);
+
+    const ordersListStaf = await (
+      await getOrders(makeRequest("/api/orders", { tenantToken: stafAToken }))
+    ).json();
+    const stafOrderInList = ordersListStaf.orders.find(
+      (o: { id: string }) => o.id === createdOrderId
+    );
+    expect(stafOrderInList.hasPaymentConflict).toBeUndefined();
+
+    const orderDetailOwner = await (
+      await getOrderById(
+        makeRequest(`/api/orders/${createdOrderId}`, { tenantToken: ownerAToken }),
+        { params: Promise.resolve({ id: createdOrderId }) }
+      )
+    ).json();
+    expect(orderDetailOwner.order.hasPaymentConflict).toBe(true);
+    expect(orderDetailOwner.order.paymentConflictCount).toBe(1);
+    expect(orderDetailOwner.order.paidTotal).toBe(21000);
+    expect(
+      orderDetailOwner.payments.some(
+        (p: { conflictFlag?: boolean; conflictNote?: string | null }) =>
+          p.conflictFlag === true && Boolean(p.conflictNote)
+      )
+    ).toBe(true);
+
+    const orderPaymentsOwner = await (
+      await getOrderPayments(
+        makeRequest(`/api/orders/${createdOrderId}/payments`, { tenantToken: ownerAToken }),
+        { params: Promise.resolve({ id: createdOrderId }) }
+      )
+    ).json();
+    expect(orderPaymentsOwner.hasPaymentConflict).toBe(true);
+    expect(orderPaymentsOwner.paymentConflictCount).toBe(1);
+    expect(orderPaymentsOwner.paidTotal).toBe(21000);
 
     // 4. Konflik status offline: server sudah maju ke dicuci -> dikeringkan; perangkat offline kirim 'dicuci'
     //    -> server tetap di 'dikeringkan' (transisi sah terakhir menang), riwayat menyimpan keduanya!

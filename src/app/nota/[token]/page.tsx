@@ -85,6 +85,11 @@ export default async function NotaDigitalPage({
             <span className="text-slate-500">Nomor Order</span>
             <span className="font-bold text-slate-900 text-right">{data.order.orderNumber}</span>
 
+            <span className="text-slate-500">Pelanggan</span>
+            <span className="font-semibold text-slate-900 text-right">
+              {data.customerNameMasked}
+            </span>
+
             <span className="text-slate-500">Tanggal Masuk</span>
             <span className="text-slate-800 text-right">
               {new Date(data.order.createdAt).toLocaleString("id-ID", {

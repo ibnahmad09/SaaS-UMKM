@@ -44,6 +44,9 @@ export default async function PublicTrackOrderPage({
             <div>
               <p className="text-xs text-slate-500">Nomor Order</p>
               <p className="text-base font-bold text-slate-900">{data.order.orderNumber}</p>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Pelanggan: <strong className="text-slate-900">{data.customerNameMasked}</strong>
+              </p>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-bold px-3 py-1 rounded-full bg-teal-100 text-teal-900">

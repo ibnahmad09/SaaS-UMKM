@@ -35,6 +35,7 @@ interface DailyReportData {
   effectivePlan?: string;
   csvExportAllowed?: boolean;
   ordersCreatedCount: number;
+  readyTodayCount: number;
   completedOrdersCount: number;
   inProgressOrdersCount: number;
   paymentsCount?: number;
@@ -291,11 +292,13 @@ export default function LaporanHarianPage() {
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-2xl p-4">
-                  <p className="text-xs text-slate-500">Order Masuk / Selesai</p>
+                  <p className="text-xs text-slate-500">Order Masuk / Siap / Diambil</p>
                   <p className="mt-1 text-xl font-bold text-slate-900">
-                    {report.ordersCreatedCount} / {report.completedOrdersCount}
+                    {report.ordersCreatedCount} / {report.readyTodayCount ?? 0} /{" "}
+                    {report.completedOrdersCount}
                   </p>
                   <p className="mt-0.5 text-[11px] text-slate-500">
+                    Siap diambil hari ini: <strong>{report.readyTodayCount ?? 0}</strong> ·{" "}
                     {report.inProgressOrdersCount} sedang berjalan
                   </p>
                 </div>

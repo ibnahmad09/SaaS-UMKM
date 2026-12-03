@@ -113,6 +113,8 @@ export async function GET(
         method: payments.method,
         paymentType: payments.paymentType,
         paidAt: payments.paidAt,
+        conflictFlag: payments.conflictFlag,
+        conflictNote: payments.conflictNote,
         recordedBy: payments.recordedBy,
         recordedByName: users.name,
       })
@@ -149,12 +151,17 @@ export async function GET(
       .orderBy(desc(notificationLogs.clickedAt)),
   ]);
 
-  const paidTotal = paymentRows.reduce((sum, p) => sum + p.amount, 0);
+  const paidTotal = paymentRows
+    .filter((p) => !p.conflictFlag)
+    .reduce((sum, p) => sum + p.amount, 0);
+  const paymentConflictCount = paymentRows.filter((p) => p.conflictFlag).length;
 
   return NextResponse.json({
     order: {
       ...orderWithLate,
       paidTotal,
+      hasPaymentConflict: paymentConflictCount > 0,
+      paymentConflictCount,
     },
     customer,
     items: items.map((i) => ({

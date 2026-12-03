@@ -14,6 +14,7 @@ import {
 } from "@/db/schema";
 import { ADMIN_SESSION_COOKIE, TENANT_SESSION_COOKIE } from "@/lib/auth";
 import { getLocalDateIso } from "@/lib/operating-hours";
+import { maskCustomerName } from "@/lib/public-tracking";
 
 import { POST as tenantLogin } from "@/app/api/auth/login/route";
 import { POST as adminLogin } from "@/app/api/admin/auth/login/route";
@@ -168,6 +169,10 @@ describe("Suite Uji Sprint 3 — Nota Digital, Lacak Publik Anti-Enumerasi, WA S
     const trackDp = await trackDpRes.json();
 
     expect(trackDp.outlet.businessName).toBe("Laundry Berkah Jaya");
+    expect(trackDp.customerNameMasked).toBe("Ibu D***");
+    expect(trackDp.order.customerNameMasked).toBe("Ibu D***");
+    expect(maskCustomerName("Dewi Lestari")).toBe("D*** L***");
+    expect(maskCustomerName("Bapak Anton Wijaya")).toBe("Bapak A*** W***");
     expect(trackDp.order.orderNumber).toBe(dpOrder.orderNumber);
     expect(trackDp.order.subtotal).toBe(21000);
     expect(trackDp.order.discount).toBe(2000);
@@ -181,8 +186,9 @@ describe("Suite Uji Sprint 3 — Nota Digital, Lacak Publik Anti-Enumerasi, WA S
     expect(trackDp.items[0].unitPriceSnapshot).toBe(7000);
     expect(trackDp.timeline.length).toBeGreaterThanOrEqual(1);
 
-    // Pastikan TIDAK ada nomor WA pelanggan, alamat/catatan pelanggan, atau tenantId di payload publik!
+    // Pastikan TIDAK ada nama utuh pelanggan, nomor WA pelanggan, alamat/catatan pelanggan, atau tenantId di payload publik!
     const serialized = JSON.stringify(trackDp);
+    expect(serialized).not.toContain("Dewi");
     expect(serialized).not.toContain("081300001111");
     expect(serialized).not.toContain("6281300001111");
     expect(serialized).not.toContain("Alergi pewangi");
@@ -397,8 +403,9 @@ describe("Suite Uji Sprint 3 — Nota Digital, Lacak Publik Anti-Enumerasi, WA S
       })
     );
     expect(o2Res.status).toBe(201);
+    const o2 = (await o2Res.json()).order;
 
-    // Tandai Order 1 selesai diambil (untuk uji completedOrdersCount)
+    // Order 1 maju ke siap_diambil lalu sudah_diambil hari ini -> menaikkan readyTodayCount (+1) & completedOrdersCount (+1)
     for (const st of ["dicuci", "dikeringkan", "siap_diambil", "sudah_diambil"] as const) {
       await patchOrderStatus(
         makeRequest(`/api/orders/${o1.id}/status`, {
@@ -407,6 +414,18 @@ describe("Suite Uji Sprint 3 — Nota Digital, Lacak Publik Anti-Enumerasi, WA S
           body: { toStatus: st },
         }),
         { params: Promise.resolve({ id: o1.id }) }
+      );
+    }
+
+    // Order 2 maju hanya sampai siap_diambil (belum diambil) -> hanya menaikkan readyTodayCount (+1 lagi, total +2)
+    for (const st of ["dicuci", "dikeringkan", "siap_diambil"] as const) {
+      await patchOrderStatus(
+        makeRequest(`/api/orders/${o2.id}/status`, {
+          method: "PATCH",
+          tenantToken: ownerAToken,
+          body: { toStatus: st },
+        }),
+        { params: Promise.resolve({ id: o2.id }) }
       );
     }
 
@@ -523,6 +542,7 @@ describe("Suite Uji Sprint 3 — Nota Digital, Lacak Publik Anti-Enumerasi, WA S
     expect(after.totalExpenses - beforeReport.totalExpenses).toBe(43000);
     expect(after.netAmount).toBe(after.omzet - after.totalExpenses);
     expect(after.ordersCreatedCount - beforeReport.ordersCreatedCount).toBe(2);
+    expect(after.readyTodayCount - beforeReport.readyTodayCount).toBe(2);
     expect(after.completedOrdersCount - beforeReport.completedOrdersCount).toBe(1);
     expect(after.totalUnpaid - beforeReport.totalUnpaid).toBe(20000);
 
