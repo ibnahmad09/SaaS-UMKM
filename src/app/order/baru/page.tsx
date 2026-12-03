@@ -13,6 +13,11 @@ import type {
   TenantRoleName,
 } from "@/db/schema";
 import { calculateEstimatedCompletion } from "@/lib/operating-hours";
+import {
+  enqueueOfflineOperation,
+  loadTenantCache,
+  saveTenantCache,
+} from "@/lib/offline-store";
 import { formatRupiah } from "@/lib/plans";
 import { TenantShell } from "@/components/TenantShell";
 
@@ -42,7 +47,7 @@ interface OrderLineDraft {
 }
 
 interface MeData {
-  user: { name: string; role: TenantRoleName };
+  user: { name: string; role: TenantRoleName; tenantId: string };
   tenant: { businessName: string };
 }
 
@@ -60,6 +65,7 @@ export default function BuatOrderCepatPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offlineSavedMsg, setOfflineSavedMsg] = useState<string | null>(null);
 
   // Pelanggan (cari cepat 3 ketukan / buat inline tanpa pindah layar)
   const [customerSearch, setCustomerSearch] = useState("");
@@ -93,6 +99,7 @@ export default function BuatOrderCepatPage() {
   useEffect(() => {
     async function loadInitial() {
       setLoading(true);
+      let resolvedTenantId: string | null = null;
       try {
         const meRes = await fetch("/api/auth/me");
         if (meRes.status === 401) {
@@ -101,6 +108,7 @@ export default function BuatOrderCepatPage() {
         }
         const meData: MeData = await meRes.json();
         setMe(meData);
+        resolvedTenantId = meData.user.tenantId;
 
         if (meData.user.role === "staf_produksi") {
           setLoading(false);
@@ -121,14 +129,31 @@ export default function BuatOrderCepatPage() {
 
         setOperatingHours(profileData.tenant?.operatingHours ?? null);
         const activeSvcs: ServiceOption[] = svcData.services ?? [];
+        const loadedCusts: CustomerOption[] = custData.customers ?? [];
         setServices(activeSvcs);
-        setCustomers(custData.customers ?? []);
+        setCustomers(loadedCusts);
+
+        // Simpan cache lokal terikat tenant untuk mode offline (PRD §7)
+        if (meData.user.tenantId) {
+          saveTenantCache(meData.user.tenantId, "services", activeSvcs);
+          saveTenantCache(meData.user.tenantId, "customers", loadedCusts);
+        }
 
         if (activeSvcs.length > 0) {
           const first = activeSvcs[0];
           const defaultQty =
             first.type === "kiloan" && first.minWeightKg ? String(first.minWeightKg) : "1";
           setLines([{ key: "line-1", serviceId: first.id, quantity: defaultQty }]);
+        }
+      } catch {
+        // Fallback cache lokal bila membuka halaman dalam kondisi offline
+        if (resolvedTenantId) {
+          const [cachedSvcs, cachedCusts] = await Promise.all([
+            loadTenantCache<ServiceOption[]>(resolvedTenantId, "services"),
+            loadTenantCache<CustomerOption[]>(resolvedTenantId, "customers"),
+          ]);
+          if (cachedSvcs?.length) setServices(cachedSvcs);
+          if (cachedCusts?.length) setCustomers(cachedCusts);
         }
       } finally {
         setLoading(false);
@@ -311,19 +336,47 @@ export default function BuatOrderCepatPage() {
         payload.initialPaymentMethod = paymentMethod;
       }
 
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Gagal menyimpan order.");
+      const clientUuid = crypto.randomUUID();
+      payload.clientUuid = clientUuid;
+
+      const queueLocally = async () => {
+        if (!me?.user.tenantId) {
+          setError("Sesi tenant tidak ditemukan untuk penyimpanan offline.");
+          return;
+        }
+        await enqueueOfflineOperation({
+          clientUuid,
+          tenantId: me.user.tenantId,
+          type: "create_order",
+          payload,
+        });
+        setOfflineSavedMsg(
+          "Perangkat sedang offline — order disimpan lokal ke antrean sinkronisasi dan akan dikirim otomatis saat koneksi kembali tanpa menggandakan data."
+        );
+      };
+
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        await queueLocally();
         return;
       }
 
-      router.push(`/order/${data.order.id}`);
-      router.refresh();
+      try {
+        const res = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error ?? "Gagal menyimpan order.");
+          return;
+        }
+
+        router.push(`/order/${data.order.id}`);
+        router.refresh();
+      } catch {
+        await queueLocally();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -384,6 +437,11 @@ export default function BuatOrderCepatPage() {
           {error && (
             <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800">
               {error}
+            </div>
+          )}
+          {offlineSavedMsg && (
+            <div role="status" className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-sm text-amber-900">
+              {offlineSavedMsg}
             </div>
           )}
 

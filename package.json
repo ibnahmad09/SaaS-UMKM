@@ -18,6 +18,7 @@
     "test:acceptance": "vitest run tests/sprint1-acceptance.test.ts",
     "test:sprint2": "vitest run tests/sprint2-order.test.ts",
     "test:sprint3": "vitest run tests/sprint3-customer-reports.test.ts",
+    "test:sprint4": "vitest run tests/sprint4-offline-billing-admin.test.ts",
     "test:watch": "vitest"
   },
   "dependencies": {

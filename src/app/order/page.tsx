@@ -10,6 +10,7 @@ import {
   ORDER_STATUS_LABELS,
   PRODUCTION_STAGES,
 } from "@/lib/order-status";
+import { enqueueOfflineOperation, saveTenantCache } from "@/lib/offline-store";
 import { formatRupiah } from "@/lib/plans";
 import { TenantShell } from "@/components/TenantShell";
 
@@ -28,7 +29,7 @@ interface OrderListItem {
 }
 
 interface MeData {
-  user: { name: string; role: TenantRoleName };
+  user: { name: string; role: TenantRoleName; tenantId: string };
   tenant: { businessName: string };
 }
 
@@ -80,6 +81,9 @@ export default function OrdersBoardPage() {
         return;
       }
       setOrders(data.orders ?? []);
+      if (meData.user.tenantId) {
+        saveTenantCache(meData.user.tenantId, "orders", data.orders ?? []);
+      }
     } finally {
       setLoading(false);
     }
@@ -95,24 +99,51 @@ export default function OrdersBoardPage() {
     setFeedback(null);
     setBusyId(order.id);
     try {
-      const res = await fetch(`/api/orders/${order.id}/status`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ toStatus }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.code === "UNPAID_PICKUP_CONFIRMATION_REQUIRED") {
-          router.push(`/order/${order.id}?konfirmasiAmbil=1`);
-          return;
-        }
-        setError(data.error ?? "Gagal memperbarui status.");
+      const clientUuid = crypto.randomUUID();
+      const queueStatusLocally = async () => {
+        if (!me?.user.tenantId) return;
+        await enqueueOfflineOperation({
+          clientUuid,
+          tenantId: me.user.tenantId,
+          type: "update_status",
+          payload: {
+            clientUuid,
+            orderId: order.id,
+            toStatus,
+          },
+        });
+        setFeedback(
+          `Offline: perubahan ${order.orderNumber} → "${ORDER_STATUS_LABELS[toStatus]}" disimpan di antrean lokal.`
+        );
+      };
+
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        await queueStatusLocally();
         return;
       }
-      setFeedback(
-        `${order.orderNumber} diperbarui ke "${ORDER_STATUS_LABELS[toStatus]}".`
-      );
-      await loadAll();
+
+      try {
+        const res = await fetch(`/api/orders/${order.id}/status`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ toStatus }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          if (data.code === "UNPAID_PICKUP_CONFIRMATION_REQUIRED") {
+            router.push(`/order/${order.id}?konfirmasiAmbil=1`);
+            return;
+          }
+          setError(data.error ?? "Gagal memperbarui status.");
+          return;
+        }
+        setFeedback(
+          `${order.orderNumber} diperbarui ke "${ORDER_STATUS_LABELS[toStatus]}".`
+        );
+        await loadAll();
+      } catch {
+        await queueStatusLocally();
+      }
     } finally {
       setBusyId(null);
     }

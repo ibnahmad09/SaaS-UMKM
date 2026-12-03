@@ -10,6 +10,7 @@ import {
   TENANT_SESSION_COOKIE,
 } from "@/lib/auth";
 import { verifyPassword } from "@/lib/password";
+import { syncTenantTrialExpiration } from "@/lib/subscription-guard";
 import { normalizeLoginIdentifier } from "@/lib/whatsapp";
 
 const loginSchema = z.object({
@@ -50,6 +51,7 @@ export async function POST(req: Request) {
       roleName: roles.name,
       tenantBusinessName: tenants.businessName,
       tenantStatus: tenants.status,
+      tenantSuspendedReason: tenants.suspendedReason,
       tenantPlan: tenants.plan,
       tenantTrialEndsAt: tenants.trialEndsAt,
       tenantPilotFlag: tenants.pilotFlag,
@@ -83,14 +85,20 @@ export async function POST(req: Request) {
   }
 
   if (account.tenantStatus === "suspend") {
+    const reasonSuffix = account.tenantSuspendedReason
+      ? ` Alasan: ${account.tenantSuspendedReason}.`
+      : "";
     return NextResponse.json(
       {
-        error: "Akun usaha ini sedang ditangguhkan (suspend). Hubungi tim dukungan platform.",
+        error: `Akun usaha ini sedang ditangguhkan (suspend).${reasonSuffix} Hubungi tim dukungan platform.`,
         code: "TENANT_SUSPENDED",
       },
       { status: 403 }
     );
   }
+
+  // Otomatis turunkan trial yang sudah berakhir ke paket Gratis tanpa menghapus data (US-12)
+  const syncedTenant = await syncTenantTrialExpiration(account.tenantId);
 
   const session = await createTenantSessionRecord({
     userId: account.userId,
@@ -109,10 +117,10 @@ export async function POST(req: Request) {
     tenant: {
       id: account.tenantId,
       businessName: account.tenantBusinessName,
-      status: account.tenantStatus,
-      plan: account.tenantPlan,
-      trialEndsAt: account.tenantTrialEndsAt,
-      pilotFlag: account.tenantPilotFlag,
+      status: syncedTenant?.status ?? account.tenantStatus,
+      plan: syncedTenant?.plan ?? account.tenantPlan,
+      trialEndsAt: syncedTenant?.trialEndsAt ?? account.tenantTrialEndsAt,
+      pilotFlag: syncedTenant?.pilotFlag ?? account.tenantPilotFlag,
     },
     sessionToken: session.token,
   });

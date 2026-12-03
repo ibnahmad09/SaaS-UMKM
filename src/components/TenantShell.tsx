@@ -6,6 +6,7 @@ import {
   BarChart3,
   ClipboardList,
   Contact,
+  CreditCard,
   Home,
   ListChecks,
   LogOut,
@@ -14,6 +15,7 @@ import {
   Users,
 } from "lucide-react";
 import type { TenantRoleName } from "@/db/schema";
+import { clearOfflineStorage } from "@/lib/offline-store";
 
 interface TenantShellProps {
   businessName: string;
@@ -33,6 +35,7 @@ export function TenantShell({ businessName, userName, role, children }: TenantSh
   const router = useRouter();
 
   async function handleLogout() {
+    await clearOfflineStorage();
     await fetch("/api/auth/logout", { method: "POST" });
     router.push("/login");
     router.refresh();
@@ -51,6 +54,7 @@ export function TenantShell({ businessName, userName, role, children }: TenantSh
       { href: "/laporan", label: "Laporan Harian", icon: <BarChart3 className="w-4 h-4" /> },
       { href: "/layanan", label: "Layanan & Harga", icon: <Tag className="w-4 h-4" /> },
       { href: "/staf", label: "Akun Staf", icon: <Users className="w-4 h-4" /> },
+      { href: "/langganan", label: "Langganan", icon: <CreditCard className="w-4 h-4" /> },
       { href: "/onboarding", label: "Onboarding", icon: <ListChecks className="w-4 h-4" /> }
     );
   } else if (role === "kasir") {

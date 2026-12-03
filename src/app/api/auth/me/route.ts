@@ -1,21 +1,13 @@
-import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { services } from "@/db/schema";
 import { requireTenantAuth } from "@/lib/auth";
-import { getEffectivePlan, getRemainingTrialDays } from "@/lib/plans";
+import { getTenantPlanEntitlements } from "@/lib/subscription-guard";
 
 export async function GET(req: Request) {
   const auth = await requireTenantAuth(req);
   if (!auth.ok) return auth.response;
 
   const { session } = auth;
-  const activeServices = await session.scope.findMany(
-    services,
-    and(eq(services.isActive, true))
-  );
-
-  const effectivePlan = getEffectivePlan(session.tenant);
-  const remainingTrialDays = getRemainingTrialDays(session.tenant);
+  const ent = await getTenantPlanEntitlements(session.tenantId);
 
   return NextResponse.json({
     user: {
@@ -26,15 +18,31 @@ export async function GET(req: Request) {
       tenantId: session.tenantId,
     },
     tenant: {
-      ...session.tenant,
-      effectivePlan,
-      remainingTrialDays,
+      id: ent.tenant.id,
+      businessName: ent.tenant.businessName,
+      ownerName: ent.tenant.ownerName,
+      plan: ent.tenant.plan,
+      effectivePlan: ent.effectivePlan,
+      planLabel: ent.planSpec.label,
+      status: ent.tenant.status,
+      trialEndsAt: ent.tenant.trialEndsAt,
+      remainingTrialDays: ent.remainingTrialDays,
+      trialReminderDay: ent.trialReminderDay,
+      pilotFlag: ent.tenant.pilotFlag,
+      onboardingCompletedAt: ent.tenant.onboardingCompletedAt,
+      csvExportAllowed: ent.planSpec.csvExport,
+    },
+    quotas: {
+      period: ent.period,
+      orders: ent.orderQuota,
+      users: { active: ent.activeUsersCount, limit: ent.planSpec.maxUsers },
+      services: { active: ent.activeServicesCount, limit: ent.planSpec.maxServices },
     },
     onboarding: {
-      activeServiceCount: activeServices.length,
-      canCreateOrder: activeServices.length > 0,
+      activeServiceCount: ent.activeServicesCount,
+      canCreateOrder: ent.activeServicesCount > 0,
       isCompleted:
-        Boolean(session.tenant.onboardingCompletedAt) && activeServices.length > 0,
+        Boolean(ent.tenant.onboardingCompletedAt) && ent.activeServicesCount > 0,
     },
   });
 }

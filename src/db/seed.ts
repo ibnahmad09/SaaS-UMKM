@@ -396,22 +396,177 @@ export async function seedDatabase() {
       );
   }
 
+  // 4. Seed Tenant C — Laundry Penuh Kuota (Paket Gratis, 149/150 order bulan ini — siap uji batas 149->150->151)
+  const tenantCWa = normalizeIndonesianWhatsapp("081277770001");
+  let [tenantC] = await db
+    .select()
+    .from(tenants)
+    .where(eq(tenants.businessWhatsappNormalized, tenantCWa))
+    .limit(1);
+
+  if (!tenantC) {
+    const resC = await onboardTenant({
+      businessName: "Laundry Penuh Kuota",
+      city: "Bekasi",
+      ownerName: "Pak Dedi",
+      businessWhatsapp: "081277770001",
+      password: "OwnerC123!",
+      address: "Jl. Ahmad Yani No. 8, Bekasi",
+      initialAccess: "gratis",
+      adminActorId: superadmin.id,
+      reason: "Seed tenant C di ambang batas kuota Gratis (149/150) untuk uji audit Sprint 4",
+    });
+    tenantC = resC.tenant;
+    const ownerCId = resC.owner.id;
+
+    const [svcCKiloan] = await db
+      .insert(services)
+      .values({
+        tenantId: tenantC.id,
+        name: "Cuci Kiloan Hemat",
+        type: "kiloan",
+        price: 6000,
+        unit: "kg",
+        minWeightKg: "2.00",
+        standardDurationHours: 24,
+        isActive: true,
+      })
+      .returning();
+
+    await db
+      .update(tenants)
+      .set({ onboardingCompletedAt: new Date() })
+      .where(eq(tenants.id, tenantC.id));
+
+    const [custC] = await db
+      .insert(customers)
+      .values({
+        tenantId: tenantC.id,
+        name: "Bu Maya",
+        whatsapp: "081377770001",
+        whatsappNormalized: normalizeIndonesianWhatsapp("081377770001"),
+      })
+      .returning();
+
+    const [orderC] = await db
+      .insert(orders)
+      .values({
+        tenantId: tenantC.id,
+        orderNumber: "ORD-QUOTA-149",
+        customerId: custC.id,
+        currentStatus: "dicuci",
+        estimatedCompletionAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        subtotal: 18000,
+        discount: 0,
+        extraFee: 0,
+        total: 18000,
+        remainingBalance: 18000,
+        publicTrackingToken: generateOpaqueToken(24),
+        clientUuid: crypto.randomUUID(),
+        createdBy: ownerCId,
+      })
+      .returning();
+
+    await db.insert(orderItems).values({
+      tenantId: tenantC.id,
+      orderId: orderC.id,
+      serviceId: svcCKiloan.id,
+      serviceNameSnapshot: svcCKiloan.name,
+      serviceTypeSnapshot: svcCKiloan.type,
+      unitSnapshot: svcCKiloan.unit,
+      unitPriceSnapshot: svcCKiloan.price,
+      quantity: "3.00",
+      subtotal: 18000,
+    });
+
+    await db.insert(orderStatusHistory).values({
+      tenantId: tenantC.id,
+      orderId: orderC.id,
+      fromStatus: "diterima",
+      toStatus: "dicuci",
+      changedBy: ownerCId,
+      source: "online",
+    });
+
+    await db
+      .update(usageCounters)
+      .set({ ordersCreated: 149 })
+      .where(
+        and(
+          eq(usageCounters.tenantId, tenantC.id),
+          eq(usageCounters.period, getCurrentPeriodUtc())
+        )
+      );
+  }
+
+  // 5. Seed Tenant D — Laundry Ditangguhkan (Status Suspend — siap uji blokir login & reactivate)
+  const tenantDWa = normalizeIndonesianWhatsapp("081277770002");
+  let [tenantD] = await db
+    .select()
+    .from(tenants)
+    .where(eq(tenants.businessWhatsappNormalized, tenantDWa))
+    .limit(1);
+
+  if (!tenantD) {
+    const resD = await onboardTenant({
+      businessName: "Laundry Ditangguhkan",
+      city: "Depok",
+      ownerName: "Pak Tono",
+      businessWhatsapp: "081277770002",
+      password: "OwnerD123!",
+      address: "Jl. Margonda No. 99, Depok",
+      initialAccess: "gratis",
+      adminActorId: superadmin.id,
+      reason: "Seed tenant D tersuspend untuk uji audit Sprint 4",
+    });
+    tenantD = resD.tenant;
+
+    await db
+      .insert(services)
+      .values({
+        tenantId: tenantD.id,
+        name: "Cuci Kiloan Reguler",
+        type: "kiloan",
+        price: 7000,
+        unit: "kg",
+        minWeightKg: "2.00",
+        standardDurationHours: 48,
+        isActive: true,
+      });
+
+    [tenantD] = await db
+      .update(tenants)
+      .set({
+        plan: "dasar",
+        status: "suspend",
+        suspendedReason: "Contoh tenant tersuspend untuk uji audit Sprint 4",
+        suspendedAt: new Date(),
+        onboardingCompletedAt: new Date(),
+      })
+      .where(eq(tenants.id, tenantD.id))
+      .returning();
+  }
+
   return {
     superadmin,
     supportAdmin,
     tenantA,
     tenantB,
+    tenantC,
+    tenantD,
   };
 }
 
 if (require.main === module) {
   seedDatabase()
     .then((res) => {
-      console.log("Seed Sprint 1 selesai:");
+      console.log("Seed Sprint 1–4 selesai:");
       console.log("- Superadmin : superadmin@malldigital.id / Admin123!");
       console.log("- Support    : support@malldigital.id / Support123!");
       console.log(`- Tenant A   : ${res.tenantA.businessName} (Owner: 081211112222 / OwnerA123!, Kasir: 081211113333 / KasirA123!, Staf: 081211114444 / StafA123!)`);
       console.log(`- Tenant B   : ${res.tenantB.businessName} (Owner: 081299998888 / OwnerB123!, Kasir: 081299997777 / KasirB123!, Staf: 081299996666 / StafB123!)`);
+      console.log(`- Tenant C   : ${res.tenantC.businessName} [Gratis 149/150] (Owner: 081277770001 / OwnerC123!)`);
+      console.log(`- Tenant D   : ${res.tenantD.businessName} [Suspend] (Owner: 081277770002 / OwnerD123!)`);
     })
     .catch((err) => {
       console.error("Gagal menjalankan seed:", err);

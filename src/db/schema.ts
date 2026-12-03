@@ -74,6 +74,8 @@ export const tenants = pgTable(
     trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
     pilotFlag: boolean("pilot_flag").notNull().default(false),
     status: text("status").$type<TenantStatus>().notNull().default("trial"),
+    suspendedReason: text("suspended_reason"),
+    suspendedAt: timestamp("suspended_at", { withTimezone: true }),
     onboardingCompletedAt: timestamp("onboarding_completed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -277,6 +279,8 @@ export const orderStatusHistory = pgTable(
     changedAt: timestamp("changed_at", { withTimezone: true }).notNull().defaultNow(),
     source: text("source").$type<"online" | "offline">().notNull().default("online"),
     reason: text("reason"),
+    clientUuid: uuid("client_uuid"),
+    conflictNote: text("conflict_note"),
   },
   (table) => [index("idx_order_status_history_tenant_id").on(table.tenantId)]
 );
@@ -296,6 +300,8 @@ export const payments = pgTable(
     recordedBy: uuid("recorded_by").notNull(),
     paidAt: timestamp("paid_at", { withTimezone: true }).notNull().defaultNow(),
     clientUuid: uuid("client_uuid"),
+    conflictFlag: boolean("conflict_flag").notNull().default(false),
+    conflictNote: text("conflict_note"),
   },
   (table) => [
     index("idx_payments_tenant_id").on(table.tenantId),
@@ -355,6 +361,11 @@ export const invoices = pgTable(
     manualPaymentMethod: text("manual_payment_method").$type<"transfer" | "qris_statis">().notNull(),
     status: text("status").$type<"menunggu" | "terkonfirmasi" | "lunas">().notNull().default("menunggu"),
     transferProofUrl: text("transfer_proof_url"),
+    targetPlan: text("target_plan").$type<"dasar" | "tumbuh" | "pro">(),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    confirmedBy: uuid("confirmed_by").references(() => platformAdmins.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    notes: text("notes"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

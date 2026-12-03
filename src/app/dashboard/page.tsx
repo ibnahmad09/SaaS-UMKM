@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Contact,
+  CreditCard,
   PlusCircle,
   Tag,
   Users,
@@ -14,7 +15,7 @@ import {
 import { orders, services } from "@/db/schema";
 import { getServerTenantSession } from "@/lib/auth";
 import { isOrderLate } from "@/lib/operating-hours";
-import { getEffectivePlan, getRemainingTrialDays, PLAN_LIMITS } from "@/lib/plans";
+import { getTenantPlanEntitlements } from "@/lib/subscription-guard";
 import { TenantShell } from "@/components/TenantShell";
 
 export const dynamic = "force-dynamic";
@@ -25,16 +26,17 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
-  const [activeServices, allOrders] = await Promise.all([
+  const [activeServices, allOrders, entitlements] = await Promise.all([
     session.scope.findMany(services, eq(services.isActive, true)),
     session.scope.findMany(orders),
+    getTenantPlanEntitlements(session.tenantId),
   ]);
 
   const activeServiceCount = activeServices.length;
   const canCreateOrder = activeServiceCount > 0;
-  const effectivePlan = getEffectivePlan(session.tenant);
-  const planSpec = PLAN_LIMITS[effectivePlan];
-  const remainingTrialDays = getRemainingTrialDays(session.tenant);
+  const planSpec = entitlements.planSpec;
+  const remainingTrialDays = entitlements.remainingTrialDays;
+  const orderQuota = entitlements.orderQuota;
 
   const now = new Date();
   const activeOrdersCount = allOrders.filter(
@@ -72,19 +74,55 @@ export default async function DashboardPage() {
                 )}
               </div>
               <p className="mt-1 text-xs text-slate-600">
-                Modul aktif: <strong>Laundry</strong> · Batas order:{" "}
-                {planSpec.maxOrdersPerMonth
-                  ? `${planSpec.maxOrdersPerMonth} order/bulan`
-                  : "Tanpa batas wajar"}
+                Modul aktif: <strong>Laundry</strong> · Kuota bulan ini:{" "}
+                <strong>{orderQuota.label}</strong>
+                {orderQuota.indicator === "kuota_penuh" && (
+                  <span className="ml-2 text-red-700 font-bold">
+                    (Kuota penuh — order berjalan tetap bisa diselesaikan)
+                  </span>
+                )}
+                {orderQuota.indicator === "peringatan_80" && (
+                  <span className="ml-2 text-amber-700 font-bold">(Peringatan 80%)</span>
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                href="/langganan"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-teal-700 text-white hover:bg-teal-800"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                Kelola Langganan
+              </Link>
+              <Link
+                href="/onboarding"
+                className="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-300 text-slate-700 hover:bg-slate-50"
+              >
+                {canCreateOrder && session.tenant.onboardingCompletedAt
+                  ? "Pengaturan Outlet"
+                  : "Lanjutkan Onboarding"}
+              </Link>
+            </div>
+          </section>
+        )}
+
+        {/* Pengingat Trial <= 4 hari (US-12 & Addendum hari ke-10/13) untuk Owner */}
+        {session.role === "owner" && entitlements.trialReminderDay && (
+          <section className="p-4 rounded-2xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+            <div>
+              <p className="font-bold text-sm">
+                Pengingat Trial: Sisa {remainingTrialDays} hari lagi
+              </p>
+              <p className="mt-0.5">
+                Setelah berakhir tanpa pembayaran, akun turun otomatis ke paket Gratis (150
+                order/bln) tanpa menghapus data.
               </p>
             </div>
             <Link
-              href="/onboarding"
-              className="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-300 text-slate-700 hover:bg-slate-50"
+              href="/langganan"
+              className="px-3.5 py-2 rounded-xl bg-amber-700 text-white font-semibold hover:bg-amber-800"
             >
-              {canCreateOrder && session.tenant.onboardingCompletedAt
-                ? "Pengaturan Outlet"
-                : "Lanjutkan Onboarding"}
+              Lihat Paket &amp; Cara Bayar Manual &rarr;
             </Link>
           </section>
         )}

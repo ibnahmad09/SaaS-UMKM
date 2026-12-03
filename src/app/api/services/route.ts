@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { orderItems, services } from "@/db/schema";
 import { rejectClientTenantIdParam, requireTenantAuth } from "@/lib/auth";
+import { assertCanAddActiveService, PlanEnforcementError } from "@/lib/subscription-guard";
 import { DEFAULT_LAUNDRY_SERVICE_PRESETS } from "@/lib/tenant-onboarding";
 
 const createServiceSchema = z
@@ -107,9 +108,21 @@ export async function POST(req: Request) {
   if (presetCheck.success) {
     const existing = await auth.session.scope.findMany(services);
     const existingNames = new Set(existing.map((s) => s.name.toLowerCase()));
+    const toInsert = DEFAULT_LAUNDRY_SERVICE_PRESETS.filter(
+      (p) => !existingNames.has(p.name.toLowerCase())
+    );
+    if (toInsert.length > 0) {
+      try {
+        await assertCanAddActiveService(auth.session.tenantId, toInsert.length);
+      } catch (err) {
+        if (err instanceof PlanEnforcementError) {
+          return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+        }
+        throw err;
+      }
+    }
     const created = [];
-    for (const preset of DEFAULT_LAUNDRY_SERVICE_PRESETS) {
-      if (existingNames.has(preset.name.toLowerCase())) continue;
+    for (const preset of toInsert) {
       const row = await auth.session.scope.insert(services, {
         name: preset.name,
         type: preset.type,
@@ -146,6 +159,16 @@ export async function POST(req: Request) {
   }
 
   const data = parsed.data;
+  if (data.isActive ?? true) {
+    try {
+      await assertCanAddActiveService(auth.session.tenantId, 1);
+    } catch (err) {
+      if (err instanceof PlanEnforcementError) {
+        return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+      }
+      throw err;
+    }
+  }
   const created = await auth.session.scope.insert(services, {
     name: data.name,
     type: data.type,

@@ -4,6 +4,11 @@ import { getDb } from "@/db";
 import { customers, expenses, orders, payments, tenants, users } from "@/db/schema";
 import { rejectClientTenantIdParam, requireTenantAuth } from "@/lib/auth";
 import { getLocalDateIso, getLocalDayUtcRange, isOrderLate } from "@/lib/operating-hours";
+import {
+  assertReportDateWithinPlanWindow,
+  getTenantPlanEntitlements,
+  PlanEnforcementError,
+} from "@/lib/subscription-guard";
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -36,12 +41,24 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url);
   const dateParam = url.searchParams.get("date")?.trim();
-  const reportDate = dateParam || getLocalDateIso(new Date(), tenantRow?.operatingHours);
+  const todayIso = getLocalDateIso(new Date(), tenantRow?.operatingHours);
+  const reportDate = dateParam || todayIso;
   if (!DATE_REGEX.test(reportDate)) {
     return NextResponse.json(
       { error: "Format parameter date harus YYYY-MM-DD." },
       { status: 400 }
     );
+  }
+
+  // Penegakan jendela laporan mengikuti paket (Gratis: 7 hari, Dasar: 90 hari, Tumbuh/Pro: tanpa batas)
+  const entitlements = await getTenantPlanEntitlements(session.tenantId);
+  try {
+    assertReportDateWithinPlanWindow(reportDate, todayIso, entitlements.effectivePlan);
+  } catch (err) {
+    if (err instanceof PlanEnforcementError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+    }
+    throw err;
   }
 
   const { startUtc, endUtc } = getLocalDayUtcRange(reportDate, tenantRow?.operatingHours);
@@ -103,6 +120,7 @@ export async function GET(req: Request) {
         method: payments.method,
         paymentType: payments.paymentType,
         paidAt: payments.paidAt,
+        conflictFlag: payments.conflictFlag,
         recordedByName: users.name,
       })
       .from(payments)
@@ -144,7 +162,9 @@ export async function GET(req: Request) {
     qris_statis: 0,
   };
   for (const p of dayPayments) {
-    paymentsByMethod[p.method] += p.amount;
+    if (!p.conflictFlag) {
+      paymentsByMethod[p.method] += p.amount;
+    }
   }
 
   const omzet =
@@ -173,6 +193,9 @@ export async function GET(req: Request) {
   return NextResponse.json({
     scope: "full_financial",
     date: reportDate,
+    effectivePlan: entitlements.effectivePlan,
+    csvExportAllowed: entitlements.planSpec.csvExport,
+    reportWindowDays: entitlements.planSpec.reportWindowDays,
     ordersCreatedCount,
     completedOrdersCount: completedTodayCount,
     inProgressOrdersCount,

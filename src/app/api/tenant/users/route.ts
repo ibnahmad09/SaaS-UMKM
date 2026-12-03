@@ -5,6 +5,7 @@ import { getDb } from "@/db";
 import { roles, users } from "@/db/schema";
 import { rejectClientTenantIdParam, requireTenantAuth } from "@/lib/auth";
 import { hashPassword } from "@/lib/password";
+import { assertCanAddTenantUser, PlanEnforcementError } from "@/lib/subscription-guard";
 import { normalizeLoginIdentifier } from "@/lib/whatsapp";
 
 const createStaffSchema = z.object({
@@ -71,6 +72,19 @@ export async function POST(req: Request) {
       { error: parsed.error.issues[0]?.message ?? "Data staf tidak valid." },
       { status: 400 }
     );
+  }
+
+  // Penegakan batas jumlah pengguna & peran staf_produksi sesuai paket (Addendum Bagian 2)
+  try {
+    await assertCanAddTenantUser(auth.session.tenantId, parsed.data.role);
+  } catch (err) {
+    if (err instanceof PlanEnforcementError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, details: err.details },
+        { status: err.status }
+      );
+    }
+    throw err;
   }
 
   const db = getDb();

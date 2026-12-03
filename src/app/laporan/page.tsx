@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { AlertTriangle, BarChart3, Pencil, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, BarChart3, Download, Pencil, Plus, Trash2 } from "lucide-react";
 import type { OrderStatus, TenantRoleName } from "@/db/schema";
 import { ORDER_STATUS_LABELS } from "@/lib/order-status";
 import { formatRupiah } from "@/lib/plans";
@@ -32,6 +32,8 @@ interface UnpaidOrderRow {
 interface DailyReportData {
   scope: "full_financial" | "order_summary_only";
   date: string;
+  effectivePlan?: string;
+  csvExportAllowed?: boolean;
   ordersCreatedCount: number;
   completedOrdersCount: number;
   inProgressOrdersCount: number;
@@ -214,17 +216,30 @@ export default function LaporanHarianPage() {
                 Rekap pembayaran yang diterima dan pengeluaran yang dicatat pada tanggal terpilih.
               </p>
             </div>
-            <div>
-              <label htmlFor="report-date" className="block text-[11px] font-medium text-slate-600">
-                Tanggal Laporan
-              </label>
-              <input
-                id="report-date"
-                type="date"
-                value={reportDate}
-                onChange={(e) => setReportDate(e.target.value)}
-                className="mt-0.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium"
-              />
+            <div className="flex flex-wrap items-end gap-2">
+              <div>
+                <label htmlFor="report-date" className="block text-[11px] font-medium text-slate-600">
+                  Tanggal Laporan
+                </label>
+                <input
+                  id="report-date"
+                  type="date"
+                  value={reportDate}
+                  onChange={(e) => setReportDate(e.target.value)}
+                  className="mt-0.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium"
+                />
+              </div>
+              {/* Addendum Bagian 2: Tenant Gratis TIDAK melihat tombol export CSV; mulai Dasar ke atas */}
+              {report?.csvExportAllowed && (
+                <a
+                  href={`/api/reports/export?date=${encodeURIComponent(reportDate)}`}
+                  download
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Ekspor CSV
+                </a>
+              )}
             </div>
           </div>
 

@@ -24,9 +24,13 @@ import {
   getLocalDateKey,
   isOrderLate,
 } from "./operating-hours";
-import { validateStatusTransition } from "./order-status";
+import { getStageIndex, validateStatusTransition } from "./order-status";
 import { generateOpaqueToken } from "./password";
 import { getCurrentPeriodUtc } from "./plans";
+import {
+  assertCanCreateOrderWithinQuota,
+  PlanEnforcementError,
+} from "./subscription-guard";
 
 export class OrderDomainError extends Error {
   status: number;
@@ -57,6 +61,7 @@ export interface CreateOrderInput {
   paymentMode?: OrderPaymentMode;
   initialPaymentAmount?: number;
   initialPaymentMethod?: PaymentMethod;
+  initialPaymentClientUuid?: string;
   clientUuid?: string;
   source?: "online" | "offline";
   receivedAt?: Date;
@@ -68,6 +73,7 @@ export interface RecordPaymentInput {
   method: PaymentMethod;
   paymentType: PaymentType;
   clientUuid?: string;
+  source?: "online" | "offline";
 }
 
 export interface TransitionStatusInput {
@@ -75,6 +81,7 @@ export interface TransitionStatusInput {
   reason?: string | null;
   confirmUnpaidPickup?: boolean;
   source?: "online" | "offline";
+  clientUuid?: string;
 }
 
 export function computeOrderPricing(params: {
@@ -185,6 +192,17 @@ export async function createTenantOrder(
       payments: existingPayments,
       idempotentReplay: true,
     };
+  }
+
+  // 1b. Penegakan kuota order bulanan (Addendum Bagian 2 — 100% kuota menahan order baru, tidak menahan order berjalan)
+  const nowCheck = input.receivedAt ?? new Date();
+  try {
+    await assertCanCreateOrderWithinQuota(tenantId, nowCheck);
+  } catch (err) {
+    if (err instanceof PlanEnforcementError) {
+      throw new OrderDomainError(err.message, err.status, err.code);
+    }
+    throw err;
   }
 
   // 2. Pastikan tenant memiliki minimal 1 layanan aktif (US-1)
@@ -443,6 +461,7 @@ export async function createTenantOrder(
           paymentType: upfrontType,
           recordedBy: session.userId,
           paidAt: now,
+          clientUuid: input.initialPaymentClientUuid ?? null,
         })
         .returning();
       createdPayments.push(payRow);
@@ -504,6 +523,119 @@ export async function transitionOrderStatus(
     throw new OrderDomainError("Order tidak ditemukan di outlet ini.", 404, "ORDER_NOT_FOUND");
   }
 
+  // Idempotency offline berbasis (tenant_id, client_uuid) di order_status_history
+  if (input.clientUuid) {
+    const replayed = await session.scope.findMany(
+      orderStatusHistory,
+      eq(orderStatusHistory.clientUuid, input.clientUuid)
+    );
+    if (replayed[0]) {
+      const history = await db
+        .select({
+          id: orderStatusHistory.id,
+          fromStatus: orderStatusHistory.fromStatus,
+          toStatus: orderStatusHistory.toStatus,
+          changedBy: orderStatusHistory.changedBy,
+          changedByName: users.name,
+          changedAt: orderStatusHistory.changedAt,
+          source: orderStatusHistory.source,
+          reason: orderStatusHistory.reason,
+          conflictNote: orderStatusHistory.conflictNote,
+        })
+        .from(orderStatusHistory)
+        .innerJoin(
+          users,
+          and(
+            eq(orderStatusHistory.changedBy, users.id),
+            eq(orderStatusHistory.tenantId, users.tenantId)
+          )
+        )
+        .where(
+          and(eq(orderStatusHistory.tenantId, tenantId), eq(orderStatusHistory.orderId, orderId))
+        )
+        .orderBy(desc(orderStatusHistory.changedAt));
+
+      return {
+        order: {
+          ...existing,
+          isLate: isOrderLate(existing),
+        },
+        historyEntry: replayed[0],
+        history,
+        idempotentReplay: true,
+        conflictResolved: Boolean(replayed[0].conflictNote),
+      };
+    }
+  }
+
+  const now = new Date();
+  const trimmedReason = input.reason?.trim() || null;
+
+  // Konflik status offline (PRD §7): jika perangkat offline mengirim status yang sudah terlewati
+  // oleh perangkat lain di server (tanpa alasan mundur owner), transisi sah terakhir di server
+  // tetap menang dan riwayat menyimpan keduanya dengan penanda sumber offline.
+  const isOfflineSuperseded =
+    input.source === "offline" &&
+    !trimmedReason &&
+    getStageIndex(existing.currentStatus) >= 0 &&
+    getStageIndex(input.toStatus) >= 0 &&
+    getStageIndex(input.toStatus) <= getStageIndex(existing.currentStatus);
+
+  if (isOfflineSuperseded) {
+    const conflictNote = `Konflik offline: perangkat mengirim "${input.toStatus}", tetapi status server sudah berada di "${existing.currentStatus}". Transisi sah terakhir di server dipertahankan.`;
+    const [historyEntry] = await db
+      .insert(orderStatusHistory)
+      .values({
+        tenantId,
+        orderId,
+        fromStatus: existing.currentStatus,
+        toStatus: input.toStatus,
+        changedBy: session.userId,
+        changedAt: now,
+        source: "offline",
+        reason: trimmedReason,
+        clientUuid: input.clientUuid ?? null,
+        conflictNote,
+      })
+      .returning();
+
+    const history = await db
+      .select({
+        id: orderStatusHistory.id,
+        fromStatus: orderStatusHistory.fromStatus,
+        toStatus: orderStatusHistory.toStatus,
+        changedBy: orderStatusHistory.changedBy,
+        changedByName: users.name,
+        changedAt: orderStatusHistory.changedAt,
+        source: orderStatusHistory.source,
+        reason: orderStatusHistory.reason,
+        conflictNote: orderStatusHistory.conflictNote,
+      })
+      .from(orderStatusHistory)
+      .innerJoin(
+        users,
+        and(
+          eq(orderStatusHistory.changedBy, users.id),
+          eq(orderStatusHistory.tenantId, users.tenantId)
+        )
+      )
+      .where(
+        and(eq(orderStatusHistory.tenantId, tenantId), eq(orderStatusHistory.orderId, orderId))
+      )
+      .orderBy(desc(orderStatusHistory.changedAt));
+
+    return {
+      order: {
+        ...existing,
+        isLate: isOrderLate(existing, now),
+      },
+      historyEntry,
+      history,
+      idempotentReplay: false,
+      conflictResolved: true,
+    };
+  }
+
   const validation = validateStatusTransition({
     fromStatus: existing.currentStatus,
     toStatus: input.toStatus,
@@ -520,9 +652,6 @@ export async function transitionOrderStatus(
       validation.code ?? "INVALID_STATUS_TRANSITION"
     );
   }
-
-  const now = new Date();
-  const trimmedReason = input.reason?.trim() || null;
 
   return await db.transaction(async (tx) => {
     const updatePayload: Record<string, unknown> = {
@@ -554,6 +683,7 @@ export async function transitionOrderStatus(
         changedAt: now,
         source: input.source ?? "online",
         reason: trimmedReason,
+        clientUuid: input.clientUuid ?? null,
       })
       .returning();
 
@@ -567,6 +697,7 @@ export async function transitionOrderStatus(
         changedAt: orderStatusHistory.changedAt,
         source: orderStatusHistory.source,
         reason: orderStatusHistory.reason,
+        conflictNote: orderStatusHistory.conflictNote,
       })
       .from(orderStatusHistory)
       .innerJoin(
@@ -588,14 +719,20 @@ export async function transitionOrderStatus(
       },
       historyEntry,
       history,
+      idempotentReplay: false,
+      conflictResolved: false,
     };
   });
 }
 
 /**
  * Mencatat pembayaran manual (tunai / transfer / qris_statis) secara atomik
- * dan menghitung ulang sisa tagihan dari penjumlahan seluruh pembayaran order:
- *   remaining_balance = total - SUM(payments.amount)
+ * dan menghitung ulang sisa tagihan dari penjumlahan seluruh pembayaran terverifikasi:
+ *   remaining_balance = total - SUM(payments.amount WHERE conflict_flag = false)
+ *
+ * Untuk mode offline (PRD §7): konflik pembayaran (order sudah lunas atau nominal melebihi sisa)
+ * TIDAK menimpa pembayaran yang sudah ada, melainkan masuk sebagai catatan terpisah
+ * dengan conflict_flag = true untuk diverifikasi owner.
  */
 export async function recordOrderPayment(
   session: TenantSession,
@@ -627,7 +764,9 @@ export async function recordOrderPayment(
         payments,
         eq(payments.orderId, order.id)
       );
-      const paidTotal = allOrderPayments.reduce((sum, p) => sum + p.amount, 0);
+      const paidTotal = allOrderPayments
+        .filter((p) => !p.conflictFlag)
+        .reduce((sum, p) => sum + p.amount, 0);
       return {
         payment: existingByUuid[0],
         paidTotal,
@@ -635,6 +774,7 @@ export async function recordOrderPayment(
         paymentStatus:
           order.remainingBalance === 0 ? "lunas" : paidTotal > 0 ? "dp" : "belum_bayar",
         idempotentReplay: true,
+        conflictRecorded: existingByUuid[0].conflictFlag,
       };
     }
   }
@@ -648,19 +788,59 @@ export async function recordOrderPayment(
     );
   }
 
-  if (order.remainingBalance === 0) {
-    throw new OrderDomainError("Order ini sudah lunas.", 400, "ORDER_ALREADY_PAID");
-  }
+  const now = new Date();
+  const isConflict = order.remainingBalance === 0 || amount > order.remainingBalance;
 
-  if (amount > order.remainingBalance) {
+  if (isConflict) {
+    if (input.source === "offline") {
+      // PRD §7: Konflik pembayaran tidak pernah ditimpa otomatis -> simpan sebagai catatan terpisah untuk verifikasi owner
+      const conflictNote =
+        order.remainingBalance === 0
+          ? "Konflik pembayaran offline: order sudah lunas di server. Dicatat terpisah untuk verifikasi owner."
+          : `Konflik pembayaran offline: nominal Rp${amount.toLocaleString("id-ID")} melebihi sisa tagihan Rp${order.remainingBalance.toLocaleString("id-ID")}. Dicatat terpisah untuk verifikasi owner.`;
+
+      const [flagged] = await db
+        .insert(payments)
+        .values({
+          tenantId,
+          orderId: order.id,
+          amount,
+          method: input.method,
+          paymentType: input.paymentType,
+          recordedBy: session.userId,
+          paidAt: now,
+          clientUuid: input.clientUuid ?? null,
+          conflictFlag: true,
+          conflictNote,
+        })
+        .returning();
+
+      const verifiedPayments = await session.scope.findMany(
+        payments,
+        and(eq(payments.orderId, order.id), eq(payments.conflictFlag, false))
+      );
+      const paidTotal = verifiedPayments.reduce((sum, p) => sum + p.amount, 0);
+
+      return {
+        payment: flagged,
+        paidTotal,
+        remainingBalance: order.remainingBalance,
+        paymentStatus:
+          order.remainingBalance === 0 ? "lunas" : paidTotal > 0 ? "dp" : "belum_bayar",
+        idempotentReplay: false,
+        conflictRecorded: true,
+      };
+    }
+
+    if (order.remainingBalance === 0) {
+      throw new OrderDomainError("Order ini sudah lunas.", 400, "ORDER_ALREADY_PAID");
+    }
     throw new OrderDomainError(
       `Nominal pembayaran (Rp${amount.toLocaleString("id-ID")}) melebihi sisa tagihan (Rp${order.remainingBalance.toLocaleString("id-ID")}).`,
       400,
       "PAYMENT_EXCEEDS_REMAINING"
     );
   }
-
-  const now = new Date();
 
   return await db.transaction(async (tx) => {
     const [created] = await tx
@@ -674,15 +854,18 @@ export async function recordOrderPayment(
         recordedBy: session.userId,
         paidAt: now,
         clientUuid: input.clientUuid ?? null,
+        conflictFlag: false,
       })
       .returning();
 
     const allPayments = await tx
-      .select({ amount: payments.amount })
+      .select({ amount: payments.amount, conflictFlag: payments.conflictFlag })
       .from(payments)
       .where(and(eq(payments.tenantId, tenantId), eq(payments.orderId, order.id)));
 
-    const paidTotal = allPayments.reduce((sum, p) => sum + p.amount, 0);
+    const paidTotal = allPayments
+      .filter((p) => !p.conflictFlag)
+      .reduce((sum, p) => sum + p.amount, 0);
     const nextRemaining = Math.max(0, order.total - paidTotal);
 
     await tx
@@ -699,6 +882,7 @@ export async function recordOrderPayment(
       remainingBalance: nextRemaining,
       paymentStatus: nextRemaining === 0 ? "lunas" : paidTotal > 0 ? "dp" : "belum_bayar",
       idempotentReplay: false,
+      conflictRecorded: false,
     };
   });
 }
