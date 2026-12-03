@@ -22,15 +22,25 @@ import { GET as tenantMe } from "@/app/api/auth/me/route";
 import { POST as adminLogin } from "@/app/api/admin/auth/login/route";
 import { POST as postOfflineSync } from "@/app/api/sync/offline/route";
 import { GET as getOrders, POST as postOrders } from "@/app/api/orders/route";
+import { GET as getOrderById, PATCH as patchOrderById } from "@/app/api/orders/[id]/route";
 import { PATCH as patchOrderStatus } from "@/app/api/orders/[id]/status/route";
 import { POST as postOrderPayments } from "@/app/api/orders/[id]/payments/route";
+import { POST as postWhatsappClick } from "@/app/api/orders/[id]/whatsapp-click/route";
+import { GET as getPayments, POST as postPayments } from "@/app/api/payments/route";
+import { GET as getCustomers, POST as postCustomers } from "@/app/api/customers/route";
+import { PATCH as patchCustomerById } from "@/app/api/customers/[id]/route";
+import { GET as getServices, POST as postServices } from "@/app/api/services/route";
+import { PATCH as patchServiceById } from "@/app/api/services/[id]/route";
 import { POST as postTenantUsers } from "@/app/api/tenant/users/route";
-import { POST as postServices } from "@/app/api/services/route";
 import { GET as getDailyReport } from "@/app/api/reports/daily/route";
 import { GET as exportCsvReport } from "@/app/api/reports/export/route";
 import { GET as getBilling } from "@/app/api/billing/route";
 import { POST as postInvoice } from "@/app/api/billing/invoices/route";
-import { PATCH as patchInvoiceProof } from "@/app/api/billing/invoices/[id]/route";
+import {
+  GET as getInvoiceById,
+  PATCH as patchInvoiceProof,
+} from "@/app/api/billing/invoices/[id]/route";
+import { GET as publicTrackOrder } from "@/app/api/public/track/[token]/route";
 import { POST as adminConfirmInvoice } from "@/app/api/admin/invoices/[id]/confirm/route";
 import { POST as adminTenantPlan } from "@/app/api/admin/tenants/[id]/plan/route";
 import { PATCH as adminTenantModules } from "@/app/api/admin/tenants/[id]/modules/route";
@@ -329,7 +339,37 @@ describe("Suite Uji Sprint 4 — Offline Idempotency/Konflik, Enforcement Freemi
       .select()
       .from(orderStatusHistory)
       .where(eq(orderStatusHistory.orderId, createdOrderId));
-    expect(historyRows.some((h) => h.source === "offline" && Boolean(h.conflictNote))).toBe(true);
+    expect(
+      historyRows.some(
+        (h) =>
+          h.source === "offline" &&
+          h.reason === "Konflik sinkronisasi offline — tidak diterapkan" &&
+          Boolean(h.conflictNote)
+      )
+    ).toBe(true);
+
+    // Cek API detail order menandai konflik secara eksplisit & timeline publik menyaring konflik tidak diterapkan
+    const detailAfterConflict = await (
+      await getOrderById(
+        makeRequest(`/api/orders/${createdOrderId}`, { tenantToken: ownerAToken }),
+        { params: Promise.resolve({ id: createdOrderId }) }
+      )
+    ).json();
+    const conflictItem = detailAfterConflict.history.find(
+      (h: { isConflict?: boolean }) => h.isConflict === true
+    );
+    expect(conflictItem).toBeDefined();
+    expect(conflictItem.reason).toBe("Konflik sinkronisasi offline — tidak diterapkan");
+
+    const publicTrack = await (
+      await publicTrackOrder(
+        makeRequest(`/api/public/track/${orderAfterConflict.publicTrackingToken}`),
+        { params: Promise.resolve({ token: orderAfterConflict.publicTrackingToken }) }
+      )
+    ).json();
+    expect(publicTrack.timeline.every((t: { toStatus: string }, i: number, arr: Array<{ toStatus: string }>) =>
+      !(i > 0 && arr[i - 1].toStatus === "dikeringkan" && t.toStatus === "dicuci")
+    )).toBe(true);
 
     // 5. Staf produksi ditolak menyinkronkan create_order & record_payment
     const stafSyncBlocked = await (
@@ -571,6 +611,37 @@ describe("Suite Uji Sprint 4 — Offline Idempotency/Konflik, Enforcement Freemi
     expect(
       (await exportCsvReport(makeRequest("/api/reports/export", { tenantToken: postTrialToken })))
         .status
+    ).toBe(403);
+
+    // GET /api/billing/invoices/[id]: owner membaca invoicenya sendiri (200), tenant lain 404 (bukan 405), kasir/staf 403
+    const ownInvGet = await getInvoiceById(
+      makeRequest(`/api/billing/invoices/${invoiceId}`, { tenantToken: postTrialToken }),
+      { params: Promise.resolve({ id: invoiceId }) }
+    );
+    expect(ownInvGet.status).toBe(200);
+    expect((await ownInvGet.json()).invoice.id).toBe(invoiceId);
+
+    const crossTenantInvGet = await getInvoiceById(
+      makeRequest(`/api/billing/invoices/${invoiceId}`, { tenantToken: ownerCToken }),
+      { params: Promise.resolve({ id: invoiceId }) }
+    );
+    expect(crossTenantInvGet.status).toBe(404);
+
+    expect(
+      (
+        await getInvoiceById(
+          makeRequest(`/api/billing/invoices/${invoiceId}`, { tenantToken: kasirAToken }),
+          { params: Promise.resolve({ id: invoiceId }) }
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await getInvoiceById(
+          makeRequest(`/api/billing/invoices/${invoiceId}`, { tenantToken: stafAToken }),
+          { params: Promise.resolve({ id: invoiceId }) }
+        )
+      ).status
     ).toBe(403);
 
     // Isolasi invoice: Tenant C tidak boleh melampirkan bukti ke invoice milik Tenant A (404)
@@ -837,5 +908,236 @@ describe("Suite Uji Sprint 4 — Offline Idempotency/Konflik, Enforcement Freemi
       .from(adminAuditLogs)
       .where(eq(adminAuditLogs.action, "blocked_segera_module_activation"));
     expect(blockedModLogs.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("US-A5 (Guard Modul Operasional): Saat modul Laundry nonaktif, seluruh endpoint tulis operasional ditolak 403 MODULE_INACTIVE, endpoint baca tetap jalan, dan pulih saat diaktifkan kembali", async () => {
+    const db = getDb();
+    const ownerBToken = await loginTenant("081299998888", "OwnerB123!");
+    const [svcB] = await db.select().from(services).where(eq(services.tenantId, tenantBId)).limit(1);
+    const [custB] = await db.select().from(customers).where(eq(customers.tenantId, tenantBId)).limit(1);
+    const [ordB] = await db.select().from(orders).where(eq(orders.tenantId, tenantBId)).limit(1);
+
+    // 1. Admin menonaktifkan modul Laundry Tenant B
+    const offRes = await adminTenantModules(
+      makeRequest(`/api/admin/tenants/${tenantBId}/modules`, {
+        method: "PATCH",
+        adminToken: superadminToken,
+        body: { module: "laundry", isActive: false, reason: "Uji guard modul nonaktif" },
+      }),
+      { params: Promise.resolve({ id: tenantBId }) }
+    );
+    expect(offRes.status).toBe(200);
+
+    // 2. Seluruh endpoint TULIS operasional ditolak 403 MODULE_INACTIVE
+    const blockedWrites = [
+      await postOrders(
+        makeRequest("/api/orders", {
+          method: "POST",
+          tenantToken: ownerBToken,
+          body: { customerId: custB.id, items: [{ serviceId: svcB.id, quantity: 2 }] },
+        })
+      ),
+      await patchOrderById(
+        makeRequest(`/api/orders/${ordB.id}`, {
+          method: "PATCH",
+          tenantToken: ownerBToken,
+          body: { estimatedCompletionAt: new Date().toISOString() },
+        }),
+        { params: Promise.resolve({ id: ordB.id }) }
+      ),
+      await patchOrderStatus(
+        makeRequest(`/api/orders/${ordB.id}/status`, {
+          method: "PATCH",
+          tenantToken: ownerBToken,
+          body: { toStatus: "dikeringkan" },
+        }),
+        { params: Promise.resolve({ id: ordB.id }) }
+      ),
+      await postPayments(
+        makeRequest("/api/payments", {
+          method: "POST",
+          tenantToken: ownerBToken,
+          body: { orderId: ordB.id, amount: 5000, method: "tunai", paymentType: "dp" },
+        })
+      ),
+      await postOrderPayments(
+        makeRequest(`/api/orders/${ordB.id}/payments`, {
+          method: "POST",
+          tenantToken: ownerBToken,
+          body: { amount: 5000, method: "tunai", paymentType: "dp" },
+        }),
+        { params: Promise.resolve({ id: ordB.id }) }
+      ),
+      await postWhatsappClick(
+        makeRequest(`/api/orders/${ordB.id}/whatsapp-click`, {
+          method: "POST",
+          tenantToken: ownerBToken,
+          body: { templateType: "siap_diambil" },
+        }),
+        { params: Promise.resolve({ id: ordB.id }) }
+      ),
+      await postCustomers(
+        makeRequest("/api/customers", {
+          method: "POST",
+          tenantToken: ownerBToken,
+          body: { name: "Pelanggan Saat Off", whatsapp: "081988887777" },
+        })
+      ),
+      await patchCustomerById(
+        makeRequest(`/api/customers/${custB.id}`, {
+          method: "PATCH",
+          tenantToken: ownerBToken,
+          body: { notes: "Diubah saat off" },
+        }),
+        { params: Promise.resolve({ id: custB.id }) }
+      ),
+      await postServices(
+        makeRequest("/api/services", {
+          method: "POST",
+          tenantToken: ownerBToken,
+          body: {
+            name: "Layanan Saat Off",
+            type: "satuan",
+            price: 10000,
+            unit: "pcs",
+            standardDurationHours: 24,
+          },
+        })
+      ),
+      await patchServiceById(
+        makeRequest(`/api/services/${svcB.id}`, {
+          method: "PATCH",
+          tenantToken: ownerBToken,
+          body: { price: 99000 },
+        }),
+        { params: Promise.resolve({ id: svcB.id }) }
+      ),
+    ];
+
+    for (const res of blockedWrites) {
+      expect(res.status).toBe(403);
+      const body = await res.json();
+      expect(body.code).toBe("MODULE_INACTIVE");
+      expect(body.error).toContain("dinonaktifkan");
+    }
+
+    // 3. POST /api/sync/offline menolak setiap operasi tulis dengan status 'rejected' & code 'MODULE_INACTIVE'
+    const syncOffRes = await postOfflineSync(
+      makeRequest("/api/sync/offline", {
+        method: "POST",
+        tenantToken: ownerBToken,
+        body: {
+          operations: [
+            {
+              type: "create_order",
+              payload: {
+                clientUuid: crypto.randomUUID(),
+                customerId: custB.id,
+                items: [{ serviceId: svcB.id, quantity: 2 }],
+              },
+            },
+            {
+              type: "update_status",
+              payload: {
+                clientUuid: crypto.randomUUID(),
+                orderId: ordB.id,
+                toStatus: "dikeringkan",
+              },
+            },
+            {
+              type: "record_payment",
+              payload: {
+                clientUuid: crypto.randomUUID(),
+                orderId: ordB.id,
+                amount: 1000,
+                method: "tunai",
+                paymentType: "dp",
+              },
+            },
+          ],
+        },
+      })
+    );
+    expect(syncOffRes.status).toBe(200);
+    const syncOffBody = await syncOffRes.json();
+    expect(syncOffBody.results).toHaveLength(3);
+    for (const r of syncOffBody.results) {
+      expect(r.status).toBe("rejected");
+      expect(r.code).toBe("MODULE_INACTIVE");
+    }
+
+    // 4. Endpoint BACA (GET) TETAP BERJALAN saat modul Laundry nonaktif
+    expect((await getOrders(makeRequest("/api/orders", { tenantToken: ownerBToken }))).status).toBe(200);
+    expect(
+      (
+        await getOrderById(
+          makeRequest(`/api/orders/${ordB.id}`, { tenantToken: ownerBToken }),
+          { params: Promise.resolve({ id: ordB.id }) }
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (await getCustomers(makeRequest("/api/customers", { tenantToken: ownerBToken }))).status
+    ).toBe(200);
+    expect(
+      (await getServices(makeRequest("/api/services", { tenantToken: ownerBToken }))).status
+    ).toBe(200);
+    expect(
+      (await getPayments(makeRequest("/api/payments", { tenantToken: ownerBToken }))).status
+    ).toBe(200);
+    expect(
+      (await getDailyReport(makeRequest("/api/reports/daily", { tenantToken: ownerBToken }))).status
+    ).toBe(200);
+
+    // 5. Setelah Admin mengaktifkan kembali modul Laundry -> operasi tulis pulih sepenuhnya!
+    const onRes = await adminTenantModules(
+      makeRequest(`/api/admin/tenants/${tenantBId}/modules`, {
+        method: "PATCH",
+        adminToken: superadminToken,
+        body: { module: "laundry", isActive: true, reason: "Aktifkan kembali pasca uji" },
+      }),
+      { params: Promise.resolve({ id: tenantBId }) }
+    );
+    expect(onRes.status).toBe(200);
+
+    const newOrderAfterOn = await postOrders(
+      makeRequest("/api/orders", {
+        method: "POST",
+        tenantToken: ownerBToken,
+        body: {
+          customerId: custB.id,
+          items: [{ serviceId: svcB.id, quantity: 2 }],
+          paymentMode: "dp",
+          initialPaymentAmount: 10000,
+          initialPaymentMethod: "tunai",
+        },
+      })
+    );
+    expect(newOrderAfterOn.status).toBe(201);
+    const createdBId = (await newOrderAfterOn.json()).order.id as string;
+
+    const statusAfterOn = await patchOrderStatus(
+      makeRequest(`/api/orders/${createdBId}/status`, {
+        method: "PATCH",
+        tenantToken: ownerBToken,
+        body: { toStatus: "dicuci" },
+      }),
+      { params: Promise.resolve({ id: createdBId }) }
+    );
+    expect(statusAfterOn.status).toBe(200);
+
+    const payAfterOn = await postPayments(
+      makeRequest("/api/payments", {
+        method: "POST",
+        tenantToken: ownerBToken,
+        body: {
+          orderId: createdBId,
+          amount: 14000,
+          method: "qris_statis",
+          paymentType: "pelunasan",
+        },
+      })
+    );
+    expect(payAfterOn.status).toBe(201);
   });
 });

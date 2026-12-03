@@ -72,6 +72,8 @@ interface OrderDetailData {
     changedAt: string;
     source: string;
     reason: string | null;
+    conflictNote?: string | null;
+    isConflict?: boolean;
   }>;
   payments?: Array<{
     id: string;
@@ -769,15 +771,29 @@ export default function OrderDetailPage() {
                 {detail.history.map((h) => (
                   <div
                     key={h.id}
-                    className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs"
+                    className={`p-3 rounded-xl border text-xs ${
+                      h.isConflict
+                        ? "bg-amber-50 border-amber-300"
+                        : "bg-slate-50 border-slate-200"
+                    }`}
                   >
-                    <p className="font-semibold text-slate-900">
-                      {h.fromStatus
-                        ? `${ORDER_STATUS_LABELS[h.fromStatus]} → ${ORDER_STATUS_LABELS[h.toStatus]}`
-                        : `Order dibuat (${ORDER_STATUS_LABELS[h.toStatus]})`}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-semibold text-slate-900">
+                        {h.fromStatus
+                          ? `${ORDER_STATUS_LABELS[h.fromStatus]} → ${ORDER_STATUS_LABELS[h.toStatus]}`
+                          : `Order dibuat (${ORDER_STATUS_LABELS[h.toStatus]})`}
+                      </p>
+                      {h.isConflict && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-200 text-amber-950">
+                          Konflik Offline · Tidak Diterapkan
+                        </span>
+                      )}
+                    </div>
                     {h.reason && (
                       <p className="mt-0.5 text-amber-900 font-medium">Alasan: {h.reason}</p>
+                    )}
+                    {h.conflictNote && (
+                      <p className="mt-0.5 text-amber-800">{h.conflictNote}</p>
                     )}
                     <p className="mt-1 text-slate-500">
                       {new Date(h.changedAt).toLocaleString("id-ID")} · {h.changedByName} · sumber:{" "}

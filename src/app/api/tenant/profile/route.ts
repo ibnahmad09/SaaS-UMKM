@@ -121,6 +121,7 @@ export async function PATCH(req: Request) {
   const auth = await requireTenantAuth(req, {
     allowedRoles: ["owner"],
     resourceLabel: "pengaturan profil usaha",
+    allowWhenModuleInactive: true,
   });
   if (!auth.ok) return auth.response;
 

@@ -7,6 +7,7 @@ import {
   recordOrderPayment,
   transitionOrderStatus,
 } from "@/lib/orders";
+import { isTenantModuleActive, MODULE_INACTIVE_MESSAGE } from "@/lib/subscription-guard";
 
 const syncCreateOrderOp = z.object({
   type: z.literal("create_order"),
@@ -114,6 +115,7 @@ export async function POST(req: Request) {
   const auth = await requireTenantAuth(req, {
     allowedRoles: ["owner", "kasir", "staf_produksi"],
     resourceLabel: "sinkronisasi antrean offline",
+    allowWhenModuleInactive: true,
   });
   if (!auth.ok) return auth.response;
 
@@ -124,6 +126,8 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
+
+  const laundryActive = await isTenantModuleActive(auth.session.tenantId, "laundry");
 
   const results: Array<{
     type: "create_order" | "update_status" | "record_payment";
@@ -137,6 +141,17 @@ export async function POST(req: Request) {
   }> = [];
 
   for (const op of parsed.data.operations) {
+    if (!laundryActive) {
+      results.push({
+        type: op.type,
+        clientUuid: op.payload.clientUuid,
+        status: "rejected",
+        code: "MODULE_INACTIVE",
+        error: MODULE_INACTIVE_MESSAGE,
+      });
+      continue;
+    }
+
     if (
       auth.session.role === "staf_produksi" &&
       (op.type === "create_order" || op.type === "record_payment")

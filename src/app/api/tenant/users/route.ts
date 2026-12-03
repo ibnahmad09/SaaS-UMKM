@@ -63,6 +63,7 @@ export async function POST(req: Request) {
   const auth = await requireTenantAuth(req, {
     allowedRoles: ["owner"],
     resourceLabel: "penambahan akun staf",
+    allowWhenModuleInactive: true,
   });
   if (!auth.ok) return auth.response;
 

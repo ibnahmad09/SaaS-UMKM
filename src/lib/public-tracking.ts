@@ -173,11 +173,13 @@ export async function getPublicOrderByToken(
       paymentType: p.paymentType,
       paidAt: p.paidAt.toISOString(),
     })),
-    timeline: historyRows.map((h) => ({
-      fromStatus: h.fromStatus as OrderStatus | null,
-      toStatus: h.toStatus as OrderStatus,
-      toStatusLabel: ORDER_STATUS_LABELS[h.toStatus as OrderStatus] ?? h.toStatus,
-      changedAt: h.changedAt.toISOString(),
-    })),
+    timeline: historyRows
+      .filter((h) => !h.conflictNote)
+      .map((h) => ({
+        fromStatus: h.fromStatus as OrderStatus | null,
+        toStatus: h.toStatus as OrderStatus,
+        toStatusLabel: ORDER_STATUS_LABELS[h.toStatus as OrderStatus] ?? h.toStatus,
+        changedAt: h.changedAt.toISOString(),
+      })),
   };
 }

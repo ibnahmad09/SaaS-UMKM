@@ -15,6 +15,7 @@ import {
   type PlanName,
 } from "@/db/schema";
 import { generateOpaqueToken, hashToken } from "./password";
+import { isTenantModuleActive, MODULE_INACTIVE_MESSAGE } from "./subscription-guard";
 import { createTenantScope, type TenantScope } from "./tenant-scope";
 
 export const TENANT_SESSION_COOKIE = "laundry_tenant_session";
@@ -316,9 +317,15 @@ export type TenantAuthResult =
   | { ok: true; session: TenantSession }
   | { ok: false; response: NextResponse };
 
+const WRITE_HTTP_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
+
 export async function requireTenantAuth(
   req: Request,
-  options?: { allowedRoles?: TenantRoleName[]; resourceLabel?: string }
+  options?: {
+    allowedRoles?: TenantRoleName[];
+    resourceLabel?: string;
+    allowWhenModuleInactive?: boolean;
+  }
 ): Promise<TenantAuthResult> {
   const tenantToken = extractTokenFromRequest(req, TENANT_SESSION_COOKIE);
   const session = await resolveTenantSessionByToken(tenantToken);
@@ -382,6 +389,24 @@ export async function requireTenantAuth(
         { status: 403 }
       ),
     };
+  }
+
+  // US-A5: Guard modul terpusat — setiap operasi tulis operasional otomatis ditolak bila modul Laundry nonaktif
+  // (endpoint baca GET tetap berjalan; endpoint non-operasional seperti billing/profil/sync mengatur pengecualian eksplisit)
+  if (!options?.allowWhenModuleInactive && WRITE_HTTP_METHODS.has(req.method.toUpperCase())) {
+    const laundryActive = await isTenantModuleActive(session.tenantId, "laundry");
+    if (!laundryActive) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            error: MODULE_INACTIVE_MESSAGE,
+            code: "MODULE_INACTIVE",
+          },
+          { status: 403 }
+        ),
+      };
+    }
   }
 
   return { ok: true, session };

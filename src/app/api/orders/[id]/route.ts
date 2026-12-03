@@ -58,6 +58,7 @@ export async function GET(
         changedAt: orderStatusHistory.changedAt,
         source: orderStatusHistory.source,
         reason: orderStatusHistory.reason,
+        conflictNote: orderStatusHistory.conflictNote,
       })
       .from(orderStatusHistory)
       .innerJoin(
@@ -77,6 +78,11 @@ export async function GET(
     isLate: isOrderLate(order),
   };
 
+  const mappedHistory = historyRows.map((h) => ({
+    ...h,
+    isConflict: Boolean(h.conflictNote),
+  }));
+
   // US-2: Staf produksi tidak pernah melihat data keuangan atau pembayaran
   if (auth.session.role === "staf_produksi") {
     return NextResponse.json({
@@ -95,7 +101,7 @@ export async function GET(
         unitSnapshot: i.unitSnapshot,
         quantity: Number(i.quantity),
       })),
-      history: historyRows,
+      history: mappedHistory,
     });
   }
 
@@ -155,7 +161,7 @@ export async function GET(
       ...i,
       quantity: Number(i.quantity),
     })),
-    history: historyRows,
+    history: mappedHistory,
     payments: paymentRows,
     notificationLogs: whatsappLogs,
   });

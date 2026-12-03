@@ -32,6 +32,9 @@ import {
   PlanEnforcementError,
 } from "./subscription-guard";
 
+export const OFFLINE_STATUS_CONFLICT_REASON =
+  "Konflik sinkronisasi offline — tidak diterapkan";
+
 export class OrderDomainError extends Error {
   status: number;
   code: string;
@@ -561,7 +564,7 @@ export async function transitionOrderStatus(
           isLate: isOrderLate(existing),
         },
         historyEntry: replayed[0],
-        history,
+        history: history.map((h) => ({ ...h, isConflict: Boolean(h.conflictNote) })),
         idempotentReplay: true,
         conflictResolved: Boolean(replayed[0].conflictNote),
       };
@@ -573,7 +576,7 @@ export async function transitionOrderStatus(
 
   // Konflik status offline (PRD §7): jika perangkat offline mengirim status yang sudah terlewati
   // oleh perangkat lain di server (tanpa alasan mundur owner), transisi sah terakhir di server
-  // tetap menang dan riwayat menyimpan keduanya dengan penanda sumber offline.
+  // tetap menang dan riwayat menyimpan keduanya dengan penanda eksplisit konflik tidak diterapkan.
   const isOfflineSuperseded =
     input.source === "offline" &&
     !trimmedReason &&
@@ -582,7 +585,7 @@ export async function transitionOrderStatus(
     getStageIndex(input.toStatus) <= getStageIndex(existing.currentStatus);
 
   if (isOfflineSuperseded) {
-    const conflictNote = `Konflik offline: perangkat mengirim "${input.toStatus}", tetapi status server sudah berada di "${existing.currentStatus}". Transisi sah terakhir di server dipertahankan.`;
+    const conflictNote = `${OFFLINE_STATUS_CONFLICT_REASON}: perangkat mengirim "${input.toStatus}", status server tetap "${existing.currentStatus}".`;
     const [historyEntry] = await db
       .insert(orderStatusHistory)
       .values({
@@ -593,7 +596,7 @@ export async function transitionOrderStatus(
         changedBy: session.userId,
         changedAt: now,
         source: "offline",
-        reason: trimmedReason,
+        reason: OFFLINE_STATUS_CONFLICT_REASON,
         clientUuid: input.clientUuid ?? null,
         conflictNote,
       })
@@ -630,7 +633,7 @@ export async function transitionOrderStatus(
         isLate: isOrderLate(existing, now),
       },
       historyEntry,
-      history,
+      history: history.map((h) => ({ ...h, isConflict: Boolean(h.conflictNote) })),
       idempotentReplay: false,
       conflictResolved: true,
     };
@@ -718,7 +721,7 @@ export async function transitionOrderStatus(
         isLate: isOrderLate(updatedOrder, now),
       },
       historyEntry,
-      history,
+      history: history.map((h) => ({ ...h, isConflict: Boolean(h.conflictNote) })),
       idempotentReplay: false,
       conflictResolved: false,
     };

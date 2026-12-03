@@ -10,6 +10,33 @@ const attachProofSchema = z.object({
   notes: z.string().trim().max(300).optional(),
 });
 
+export async function GET(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const clientTenantErr = rejectClientTenantIdParam(req);
+  if (clientTenantErr) return clientTenantErr;
+
+  const auth = await requireTenantAuth(req, {
+    allowedRoles: ["owner"],
+    resourceLabel: "detail invoice langganan",
+    allowWhenModuleInactive: true,
+  });
+  if (!auth.ok) return auth.response;
+
+  const { id } = await context.params;
+  if (!uuidSchema.safeParse(id).success) {
+    return NextResponse.json({ error: "Invoice tidak ditemukan." }, { status: 404 });
+  }
+
+  const invoice = await auth.session.scope.findById(invoices, id);
+  if (!invoice) {
+    return NextResponse.json({ error: "Invoice tidak ditemukan." }, { status: 404 });
+  }
+
+  return NextResponse.json({ invoice });
+}
+
 export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> }
@@ -27,6 +54,7 @@ export async function PATCH(
   const auth = await requireTenantAuth(req, {
     allowedRoles: ["owner"],
     resourceLabel: "lampiran bukti pembayaran invoice",
+    allowWhenModuleInactive: true,
   });
   if (!auth.ok) return auth.response;
 

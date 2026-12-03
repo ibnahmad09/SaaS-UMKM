@@ -4,9 +4,11 @@ import {
   planChanges,
   services,
   subscriptions,
+  tenantModules,
   tenants,
   usageCounters,
   users,
+  type ModuleName,
   type PlanName,
   type TenantRoleName,
 } from "@/db/schema";
@@ -34,6 +36,34 @@ export class PlanEnforcementError extends Error {
     this.status = status;
     this.code = code;
     this.details = details;
+  }
+}
+
+export const MODULE_INACTIVE_MESSAGE =
+  "Modul Laundry untuk outlet ini sedang dinonaktifkan oleh Admin Platform. Operasi tulis dijeda sementara, sedangkan data lama tetap dapat dibaca.";
+
+export async function isTenantModuleActive(
+  tenantId: string,
+  moduleName: ModuleName = "laundry"
+): Promise<boolean> {
+  const db = getDb();
+  const rows = await db
+    .select({ isActive: tenantModules.isActive })
+    .from(tenantModules)
+    .where(and(eq(tenantModules.tenantId, tenantId), eq(tenantModules.module, moduleName)))
+    .limit(1);
+  return Boolean(rows[0]?.isActive);
+}
+
+export async function assertTenantModuleActive(
+  tenantId: string,
+  moduleName: ModuleName = "laundry"
+): Promise<void> {
+  const active = await isTenantModuleActive(tenantId, moduleName);
+  if (!active) {
+    throw new PlanEnforcementError(MODULE_INACTIVE_MESSAGE, 403, "MODULE_INACTIVE", {
+      module: moduleName,
+    });
   }
 }
 
