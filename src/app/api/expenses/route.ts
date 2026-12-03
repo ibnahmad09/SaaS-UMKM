@@ -1,13 +1,15 @@
-import { desc } from "drizzle-orm";
+import { and, desc, eq, gte, lte } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { expenses } from "@/db/schema";
+import { expenses, users } from "@/db/schema";
 import { rejectClientTenantIdParam, requireTenantAuth } from "@/lib/auth";
 
+const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+
 const createExpenseSchema = z.object({
-  expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal harus YYYY-MM-DD"),
-  category: z.string().trim().min(2).max(80),
+  expenseDate: z.string().regex(dateRegex, "Format tanggal harus YYYY-MM-DD"),
+  category: z.string().trim().min(2, "Kategori minimal 2 karakter").max(80),
   description: z.string().trim().max(250).optional(),
   amount: z.number().int().positive("Nominal pengeluaran harus lebih dari 0"),
 });
@@ -23,14 +25,56 @@ export async function GET(req: Request) {
   });
   if (!auth.ok) return auth.response;
 
+  const url = new URL(req.url);
+  const dateParam = url.searchParams.get("date")?.trim();
+  const fromParam = url.searchParams.get("from")?.trim();
+  const toParam = url.searchParams.get("to")?.trim();
+
+  const conditions = [auth.session.scope.whereTenant(expenses)];
+  if (dateParam) {
+    if (!dateRegex.test(dateParam)) {
+      return NextResponse.json({ error: "Format parameter date harus YYYY-MM-DD." }, { status: 400 });
+    }
+    conditions.push(eq(expenses.expenseDate, dateParam));
+  } else {
+    if (fromParam) {
+      if (!dateRegex.test(fromParam)) {
+        return NextResponse.json({ error: "Format parameter from harus YYYY-MM-DD." }, { status: 400 });
+      }
+      conditions.push(gte(expenses.expenseDate, fromParam));
+    }
+    if (toParam) {
+      if (!dateRegex.test(toParam)) {
+        return NextResponse.json({ error: "Format parameter to harus YYYY-MM-DD." }, { status: 400 });
+      }
+      conditions.push(lte(expenses.expenseDate, toParam));
+    }
+  }
+
   const db = getDb();
   const rows = await db
-    .select()
+    .select({
+      id: expenses.id,
+      tenantId: expenses.tenantId,
+      expenseDate: expenses.expenseDate,
+      category: expenses.category,
+      description: expenses.description,
+      amount: expenses.amount,
+      recordedBy: expenses.recordedBy,
+      recordedByName: users.name,
+      createdAt: expenses.createdAt,
+    })
     .from(expenses)
-    .where(auth.session.scope.whereTenant(expenses))
-    .orderBy(desc(expenses.expenseDate));
+    .innerJoin(
+      users,
+      and(eq(expenses.recordedBy, users.id), eq(expenses.tenantId, users.tenantId))
+    )
+    .where(and(...conditions))
+    .orderBy(desc(expenses.expenseDate), desc(expenses.createdAt));
 
-  return NextResponse.json({ expenses: rows });
+  const totalAmount = rows.reduce((sum, r) => sum + r.amount, 0);
+
+  return NextResponse.json({ expenses: rows, totalAmount });
 }
 
 export async function POST(req: Request) {
@@ -66,5 +110,14 @@ export async function POST(req: Request) {
     recordedBy: auth.session.userId,
   });
 
-  return NextResponse.json({ expense: created }, { status: 201 });
+  return NextResponse.json(
+    {
+      message: "Pengeluaran harian berhasil dicatat.",
+      expense: {
+        ...created,
+        recordedByName: auth.session.userName,
+      },
+    },
+    { status: 201 }
+  );
 }

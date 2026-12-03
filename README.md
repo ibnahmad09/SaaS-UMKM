@@ -1,6 +1,12 @@
-# Mall Digital UMKM — Modul Laundry (Sprint 1 & Sprint 2)
+# Mall Digital UMKM — Modul Laundry (Sprint 1, Sprint 2, & Sprint 3)
 
 Monolith Next.js (App Router) + PostgreSQL + Drizzle ORM + PWA-ready untuk SaaS multi-tenant UMKM Indonesia dengan modul vertikal pertama **Laundry**.
+
+## Cakupan Sprint 3 — Pelanggan & Laporan
+
+1. **Nota Digital & QR Lacak Publik (US-8):** Halaman nota digital cetak/bagikan (`/nota/[token]`), halaman lacak publik tanpa login (`/lacak/[token]`), API publik (`/api/public/track/[token]`) dengan token acak 48 karakter hex anti-enumerasi dan tanpa membocorkan nomor WhatsApp pelanggan.
+2. **Template WhatsApp Satu-Ketuk (US-9):** Tiga template (`order_diterima`, `siap_diambil`, `pengingat_belum_lunas`) berupa tautan `wa.me` terisi otomatis; setiap klik tercatat di `notification_logs` (`channel = 'whatsapp_klik'`) lewat `POST /api/orders/[id]/whatsapp-click` (bukan pengiriman otomatis).
+3. **Laporan Harian & Pengeluaran (US-10):** Halaman `/laporan` (khusus Owner) + `GET /api/reports/daily?date=YYYY-MM-DD` (order masuk/selesai, penerimaan per metode tunai/transfer/QRIS statis, pengeluaran harian, angka bersih, daftar order belum lunas & total piutang berjalan) serta CRUD pengeluaran harian (`/api/expenses`, `/api/expenses/[id]`). Staf produksi tetap ditolak `403`.
 
 ## Cakupan Sprint 2 — Order Core (tambahan di atas Sprint 1)
 

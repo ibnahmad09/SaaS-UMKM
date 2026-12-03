@@ -591,10 +591,22 @@ export default function BuatOrderCepatPage() {
                       </button>
                     )}
                   </div>
-                  {line.belowMin && (
-                    <p className="sm:col-span-12 text-xs text-red-700 font-medium">
-                      Berat di bawah minimum {line.svc?.minWeightKg} kg untuk layanan ini.
-                    </p>
+                  {line.belowMin && line.svc?.minWeightKg && (
+                    <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 text-xs text-red-700 font-medium">
+                      <span>
+                        Berat di bawah minimum {line.svc.minWeightKg} kg untuk layanan ini (server
+                        menolak berat di bawah minimum agar tagihan nota transparan).
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateLine(line.key, { quantity: String(line.svc?.minWeightKg) })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-red-100 text-red-900 font-semibold hover:bg-red-200"
+                      >
+                        Sesuaikan ke {line.svc.minWeightKg} kg
+                      </button>
+                    </div>
                   )}
                 </div>
               ))}

@@ -128,6 +128,38 @@ export function getLocalDateKey(
 }
 
 /**
+ * Mengembalikan tanggal lokal outlet dalam format YYYY-MM-DD.
+ */
+export function getLocalDateIso(
+  dateUtc: Date,
+  operatingHours?: OperatingHours | null
+): string {
+  const key = getLocalDateKey(dateUtc, operatingHours);
+  return `${key.slice(0, 4)}-${key.slice(4, 6)}-${key.slice(6, 8)}`;
+}
+
+/**
+ * Mengembalikan rentang UTC [startUtc, endUtc) untuk satu hari lokal outlet (YYYY-MM-DD).
+ */
+export function getLocalDayUtcRange(
+  dateIso: string,
+  operatingHours?: OperatingHours | null
+): { startUtc: Date; endUtc: Date } {
+  const tzOffsetMinutes =
+    typeof operatingHours?.timezoneOffsetMinutes === "number"
+      ? operatingHours.timezoneOffsetMinutes
+      : DEFAULT_TZ_OFFSET_MINUTES;
+  const [y, m, d] = dateIso.split("-").map(Number);
+  const offsetMs = tzOffsetMinutes * 60 * 1000;
+  const startUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0, 0) - offsetMs;
+  const endUtcMs = startUtcMs + 24 * 60 * 60 * 1000;
+  return {
+    startUtc: new Date(startUtcMs),
+    endUtc: new Date(endUtcMs),
+  };
+}
+
+/**
  * Penanda terlambat (PRD F6 & US-6):
  * Order terlambat bila waktu sekarang melewati estimasi selesai dan status belum siap_diambil / sudah_diambil / dibatalkan.
  */

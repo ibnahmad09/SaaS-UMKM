@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import {
   customers,
+  notificationLogs,
   orderItems,
   orders,
   orderStatusHistory,
@@ -98,23 +99,49 @@ export async function GET(
     });
   }
 
-  const paymentRows = await db
-    .select({
-      id: payments.id,
-      amount: payments.amount,
-      method: payments.method,
-      paymentType: payments.paymentType,
-      paidAt: payments.paidAt,
-      recordedBy: payments.recordedBy,
-      recordedByName: users.name,
-    })
-    .from(payments)
-    .innerJoin(
-      users,
-      and(eq(payments.recordedBy, users.id), eq(payments.tenantId, users.tenantId))
-    )
-    .where(and(auth.session.scope.whereTenant(payments), eq(payments.orderId, order.id)))
-    .orderBy(desc(payments.paidAt));
+  const [paymentRows, whatsappLogs] = await Promise.all([
+    db
+      .select({
+        id: payments.id,
+        amount: payments.amount,
+        method: payments.method,
+        paymentType: payments.paymentType,
+        paidAt: payments.paidAt,
+        recordedBy: payments.recordedBy,
+        recordedByName: users.name,
+      })
+      .from(payments)
+      .innerJoin(
+        users,
+        and(eq(payments.recordedBy, users.id), eq(payments.tenantId, users.tenantId))
+      )
+      .where(and(auth.session.scope.whereTenant(payments), eq(payments.orderId, order.id)))
+      .orderBy(desc(payments.paidAt)),
+    db
+      .select({
+        id: notificationLogs.id,
+        templateType: notificationLogs.templateType,
+        channel: notificationLogs.channel,
+        clickedAt: notificationLogs.clickedAt,
+        clickedBy: notificationLogs.clickedBy,
+        clickedByName: users.name,
+      })
+      .from(notificationLogs)
+      .innerJoin(
+        users,
+        and(
+          eq(notificationLogs.clickedBy, users.id),
+          eq(notificationLogs.tenantId, users.tenantId)
+        )
+      )
+      .where(
+        and(
+          auth.session.scope.whereTenant(notificationLogs),
+          eq(notificationLogs.orderId, order.id)
+        )
+      )
+      .orderBy(desc(notificationLogs.clickedAt)),
+  ]);
 
   const paidTotal = paymentRows.reduce((sum, p) => sum + p.amount, 0);
 
@@ -130,6 +157,7 @@ export async function GET(
     })),
     history: historyRows,
     payments: paymentRows,
+    notificationLogs: whatsappLogs,
   });
 }
 

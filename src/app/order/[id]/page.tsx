@@ -3,7 +3,16 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, RotateCcw } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  MessageCircle,
+  RotateCcw,
+} from "lucide-react";
 import type { OrderStatus, PaymentMethod, PaymentType, TenantRoleName } from "@/db/schema";
 import {
   getAllowedForwardTargets,
@@ -12,6 +21,11 @@ import {
   PRODUCTION_STAGES,
 } from "@/lib/order-status";
 import { formatRupiah } from "@/lib/plans";
+import {
+  WHATSAPP_TEMPLATE_LABELS,
+  type WhatsappTemplateType,
+} from "@/lib/whatsapp-templates";
+import { QrCodeBox } from "@/components/QrCodeBox";
 import { TenantShell } from "@/components/TenantShell";
 
 interface OrderDetailData {
@@ -32,6 +46,7 @@ interface OrderDetailData {
     remainingBalance?: number;
     unpaidPickupConfirmed?: boolean;
     unpaidPickupReason?: string | null;
+    publicTrackingToken?: string;
     createdAt: string;
   };
   customer: {
@@ -65,6 +80,13 @@ interface OrderDetailData {
     paymentType: PaymentType;
     paidAt: string;
     recordedByName: string;
+  }>;
+  notificationLogs?: Array<{
+    id: string;
+    templateType: WhatsappTemplateType;
+    channel: string;
+    clickedAt: string;
+    clickedByName: string;
   }>;
 }
 
@@ -107,6 +129,8 @@ export default function OrderDetailPage() {
   const [payAmount, setPayAmount] = useState("");
   const [payMethod, setPayMethod] = useState<PaymentMethod>("tunai");
   const [payType, setPayType] = useState<PaymentType>("pelunasan");
+  const [waPreviewUrl, setWaPreviewUrl] = useState<string | null>(null);
+  const [waPreviewMessage, setWaPreviewMessage] = useState<string | null>(null);
 
   async function loadDetail() {
     setLoading(true);
@@ -205,6 +229,33 @@ export default function OrderDetailPage() {
           ? "Pembayaran tercatat. Tagihan kini LUNAS!"
           : `Pembayaran tercatat. Sisa tagihan: ${formatRupiah(data.remainingBalance)}.`
       );
+      await loadDetail();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleWhatsappOneTap(templateType: WhatsappTemplateType) {
+    setError(null);
+    setFeedback(null);
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/orders/${params.id}/whatsapp-click`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ templateType }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Gagal menyiapkan pesan WhatsApp.");
+        return;
+      }
+      setWaPreviewUrl(data.waMeUrl);
+      setWaPreviewMessage(data.message);
+      setFeedback(
+        `Klik template "${WHATSAPP_TEMPLATE_LABELS[templateType]}" tercatat di notification_logs. Tekan kirim sendiri di aplikasi WhatsApp.`
+      );
+      window.open(data.waMeUrl, "_blank", "noopener,noreferrer");
       await loadDetail();
     } finally {
       setBusy(false);
@@ -591,6 +642,123 @@ export default function OrderDetailPage() {
                     ))
                   )}
                 </div>
+              </section>
+            )}
+
+            {/* Nota Digital, QR Lacak Publik & WhatsApp Satu-Ketuk (Owner & Kasir SAJA — US-8 & US-9) */}
+            {!isStaffProduksi && detail.order.publicTrackingToken && (
+              <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-2 flex-1 min-w-[240px]">
+                    <h2 className="font-bold text-sm text-slate-900">
+                      Nota Digital, QR Lacak &amp; WhatsApp Satu-Ketuk
+                    </h2>
+                    <p className="text-xs text-slate-600">
+                      Bagikan nota digital atau arahkan pelanggan memindai QR untuk melihat status
+                      cucian tanpa login.
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Link
+                        href={`/nota/${detail.order.publicTrackingToken}`}
+                        target="_blank"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Buka / Cetak Nota Digital
+                      </Link>
+                      <Link
+                        href={`/lacak/${detail.order.publicTrackingToken}`}
+                        target="_blank"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 text-slate-800 text-xs font-semibold hover:bg-slate-50"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Buka Halaman Lacak Publik
+                      </Link>
+                    </div>
+
+                    {/* Tombol WhatsApp Satu-Ketuk (US-9) */}
+                    <div className="pt-3 border-t border-slate-200 space-y-2">
+                      <p className="text-xs font-semibold text-slate-800">
+                        Kirim Info via WhatsApp (Satu-Ketuk · Bukan API Otomatis)
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            "order_diterima",
+                            "siap_diambil",
+                            "pengingat_belum_lunas",
+                          ] as WhatsappTemplateType[]
+                        ).map((tpl) => (
+                          <button
+                            key={tpl}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleWhatsappOneTap(tpl)}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            WA: {WHATSAPP_TEMPLATE_LABELS[tpl]}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Menekan tombol akan menyiapkan pesan &amp; membuka WhatsApp. Kasir tetap
+                        menekan kirim sendiri; sistem mencatat klik (bukan status pesan terkirim
+                        otomatis).
+                      </p>
+
+                      {waPreviewMessage && waPreviewUrl && (
+                        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1.5">
+                          <p className="font-semibold text-emerald-900">Pesan disiapkan:</p>
+                          <p className="text-emerald-950">{waPreviewMessage}</p>
+                          <a
+                            href={waPreviewUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-emerald-800 underline"
+                          >
+                            Buka ulang WhatsApp &rarr;
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="shrink-0">
+                    <QrCodeBox
+                      value={
+                        typeof window !== "undefined"
+                          ? `${window.location.origin}/lacak/${detail.order.publicTrackingToken}`
+                          : `/lacak/${detail.order.publicTrackingToken}`
+                      }
+                      size={136}
+                      label="QR Lacak Pelanggan"
+                    />
+                  </div>
+                </div>
+
+                {/* Riwayat Klik WhatsApp */}
+                {detail.notificationLogs && detail.notificationLogs.length > 0 && (
+                  <div className="pt-3 border-t border-slate-200 space-y-1.5">
+                    <p className="text-xs font-semibold text-slate-700">
+                      Riwayat Klik WhatsApp ({detail.notificationLogs.length})
+                    </p>
+                    {detail.notificationLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="text-xs text-slate-600 flex flex-wrap justify-between gap-2 py-1"
+                      >
+                        <span>
+                          <strong>{WHATSAPP_TEMPLATE_LABELS[log.templateType]}</strong> (
+                          <code>{log.channel}</code>) · oleh {log.clickedByName}
+                        </span>
+                        <span className="text-slate-400">
+                          {new Date(log.clickedAt).toLocaleString("id-ID")}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
 

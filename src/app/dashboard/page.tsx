@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 import {
   AlertCircle,
+  BarChart3,
   CheckCircle2,
   ClipboardList,
   Contact,
@@ -195,6 +196,16 @@ export default async function DashboardPage() {
             </Link>
             {session.role === "owner" && (
               <>
+                <Link
+                  href="/laporan"
+                  className="bg-white border border-slate-200 rounded-2xl p-5 hover:border-teal-500 transition-colors"
+                >
+                  <BarChart3 className="w-5 h-5 text-teal-700" />
+                  <h3 className="mt-2 font-semibold text-slate-900">Laporan Harian &amp; Pengeluaran</h3>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Omzet per metode pembayaran, piutang belum lunas, dan catat pengeluaran harian.
+                  </p>
+                </Link>
                 <Link
                   href="/layanan"
                   className="bg-white border border-slate-200 rounded-2xl p-5 hover:border-teal-500 transition-colors"

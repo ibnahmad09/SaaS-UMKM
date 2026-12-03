@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  BarChart3,
   ClipboardList,
   Contact,
   Home,
@@ -47,6 +48,7 @@ export function TenantShell({ businessName, userName, role, children }: TenantSh
       { href: "/order", label: "Order & Status", icon: <ClipboardList className="w-4 h-4" /> },
       { href: "/order/baru", label: "Order Baru", icon: <PlusCircle className="w-4 h-4" /> },
       { href: "/pelanggan", label: "Pelanggan", icon: <Contact className="w-4 h-4" /> },
+      { href: "/laporan", label: "Laporan Harian", icon: <BarChart3 className="w-4 h-4" /> },
       { href: "/layanan", label: "Layanan & Harga", icon: <Tag className="w-4 h-4" /> },
       { href: "/staf", label: "Akun Staf", icon: <Users className="w-4 h-4" /> },
       { href: "/onboarding", label: "Onboarding", icon: <ListChecks className="w-4 h-4" /> }
